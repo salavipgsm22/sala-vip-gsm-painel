@@ -1,0 +1,382 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Sala VIP GSM</title>
+  <style>
+    :root {
+      --fundo: #090a0c;
+      --superficie: #12141a;
+      --cartao: #171a21;
+      --linha: rgba(215, 177, 90, 0.22);
+      --ouro: #d7b15a;
+      --ouro-forte: #f0d48a;
+      --tinta: #f6f3ec;
+      --mudo: #a39e93;
+      --ok: #8fceab;
+      --erro: #e07a6a;
+      --sombra: 0 18px 50px rgba(0, 0, 0, 0.35);
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background:
+        radial-gradient(1200px 500px at 10% -10%, rgba(215, 177, 90, 0.08), transparent 55%),
+        var(--fundo);
+      color: var(--tinta);
+      font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+    }
+    button, input, select { font: inherit; color: inherit; }
+    button { cursor: pointer; }
+    header, main, footer { width: min(1180px, calc(100% - 32px)); margin: 0 auto; }
+    header {
+      display: grid;
+      grid-template-columns: 1fr auto auto;
+      gap: 18px;
+      align-items: center;
+      padding: 28px 0 18px;
+    }
+    .marca p {
+      margin: 0 0 4px;
+      color: var(--ouro);
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      font-size: 12px;
+    }
+    h1 { margin: 0; font-size: 32px; font-weight: 650; letter-spacing: -0.03em; }
+    .status, .saldo {
+      background: var(--superficie);
+      border: 1px solid var(--linha);
+      border-radius: 14px;
+      padding: 12px 16px;
+      min-width: 160px;
+    }
+    .status { display: flex; align-items: center; gap: 8px; }
+    .ponto { width: 8px; height: 8px; border-radius: 50%; background: var(--mudo); display: inline-block; }
+    .status.ok .ponto { background: var(--ok); }
+    .status.erro .ponto { background: var(--erro); }
+    .saldo span, .campo span, .cartao .meta { color: var(--mudo); font-size: 12px; letter-spacing: 0.04em; text-transform: uppercase; }
+    .saldo strong { display: block; margin-top: 2px; font-size: 20px; }
+    .aviso {
+      width: min(1180px, calc(100% - 32px));
+      margin: 0 auto 16px;
+      padding: 12px 14px;
+      border-radius: 12px;
+      background: rgba(224, 122, 106, 0.12);
+      border: 1px solid rgba(224, 122, 106, 0.45);
+      color: #ffd2cb;
+    }
+    main { display: grid; grid-template-columns: 1fr 340px; gap: 22px; align-items: start; padding-bottom: 28px; }
+    .ferramentas { display: grid; grid-template-columns: 1fr 240px; gap: 12px; margin-bottom: 14px; }
+    input, select {
+      width: 100%;
+      background: var(--superficie);
+      border: 1px solid var(--linha);
+      border-radius: 12px;
+      padding: 12px 14px;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--ouro); }
+    .grade { display: grid; gap: 12px; }
+    .cartao, aside form, .resultado {
+      background: var(--cartao);
+      border: 1px solid var(--linha);
+      border-radius: 16px;
+      padding: 16px;
+    }
+    .cartao { display: grid; grid-template-columns: 1fr auto; gap: 8px 16px; }
+    .cartao.ativo { border-color: var(--ouro); box-shadow: var(--sombra); }
+    .cartao h2 { margin: 0; font-size: 16px; font-weight: 640; }
+    .cartao .categoria { grid-column: 1 / -1; color: var(--ouro); font-size: 12px; letter-spacing: 0.08em; text-transform: uppercase; }
+    .preco { text-align: right; }
+    .preco strong { display: block; font-size: 18px; }
+    .info { grid-column: 1 / -1; margin: 0; color: var(--mudo); font-size: 13px; }
+    .acoes { grid-column: 1 / -1; }
+    button.primario, button.secundario {
+      border-radius: 999px;
+      padding: 10px 16px;
+      border: 1px solid transparent;
+    }
+    button.primario { background: var(--ouro); color: #1b160c; font-weight: 700; }
+    button.primario:hover { background: var(--ouro-forte); }
+    button.primario:disabled { opacity: 0.45; cursor: not-allowed; }
+    button.secundario { background: transparent; border-color: var(--linha); color: var(--tinta); }
+    aside { display: grid; gap: 12px; position: sticky; top: 16px; }
+    aside h2 { margin: 0 0 12px; font-size: 18px; }
+    .campo { display: grid; gap: 6px; margin-bottom: 12px; }
+    .resumo-servico { margin: 0 0 12px; color: var(--mudo); min-height: 1.2em; }
+    .bloqueio { color: #ffd2cb; font-size: 14px; margin: 0 0 12px; }
+    .resultado { min-height: 72px; color: var(--mudo); }
+    .resultado.ok { color: var(--ok); }
+    .resultado.erro { color: #ffd2cb; }
+    .vazio { color: var(--mudo); padding: 28px 8px; }
+    footer {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 8px 0 28px;
+      color: var(--mudo);
+    }
+    footer a {
+      color: var(--ouro);
+      text-decoration: none;
+      border: 1px solid var(--linha);
+      border-radius: 999px;
+      padding: 10px 16px;
+    }
+    footer a:hover { border-color: var(--ouro); }
+    @media (max-width: 900px) {
+      header, .ferramentas, main { grid-template-columns: 1fr; }
+      aside { position: static; order: -1; }
+      .cartao { grid-template-columns: 1fr; }
+      .preco { text-align: left; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="marca">
+      <p>Painel GSM</p>
+      <h1>Sala VIP GSM</h1>
+    </div>
+    <div class="status" id="status">
+      <span class="ponto"></span>
+      <span id="status-texto">Verificando conexão</span>
+    </div>
+    <div class="saldo">
+      <span>Saldo</span>
+      <strong id="saldo">USD —</strong>
+    </div>
+  </header>
+  <p class="aviso" id="aviso-saldo" hidden>Saldo zerado ($0.000). Pedidos novos ficam bloqueados até adicionar crédito.</p>
+  <main>
+    <section>
+      <div class="ferramentas">
+        <input id="busca" type="search" placeholder="Buscar por nome ou ID" aria-label="Buscar serviço">
+        <select id="categoria" aria-label="Filtrar por categoria">
+          <option value="">Todas as categorias</option>
+        </select>
+      </div>
+      <div class="grade" id="grade"><p class="vazio">Carregando serviços…</p></div>
+    </section>
+    <aside>
+      <form id="form-pedido">
+        <h2>Novo pedido</h2>
+        <p class="resumo-servico" id="resumo-servico">Selecione um serviço na lista.</p>
+        <p class="bloqueio" id="bloqueio" hidden></p>
+        <div class="campo">
+          <span>IMEI</span>
+          <input id="imei" inputmode="numeric" maxlength="22" placeholder="15 dígitos" autocomplete="off">
+        </div>
+        <button class="primario" id="enviar" type="submit" disabled>Enviar pedido</button>
+      </form>
+      <form id="form-status">
+        <h2>Consultar pedido</h2>
+        <div class="campo">
+          <span>REFERENCEID</span>
+          <input id="referencia" placeholder="ID do pedido" autocomplete="off">
+        </div>
+        <button class="secundario" type="submit">Consultar</button>
+      </form>
+      <div class="resultado" id="resultado">O resultado do pedido aparece aqui.</div>
+    </aside>
+  </main>
+  <footer>
+    <span>Sala VIP GSM</span>
+    <a href="https://wa.me/5531988122950" target="_blank" rel="noopener noreferrer">Contato 31988122950</a>
+  </footer>
+  <script>
+    const estado = { servicos: [], saldo: 0, selecionado: null };
+
+    function esc(valor) {
+      return String(valor ?? "").replace(/[&<>"']/g, (caractere) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[caractere]));
+    }
+
+    function mostrar(texto, tipo) {
+      const caixa = document.getElementById("resultado");
+      caixa.className = "resultado" + (tipo ? " " + tipo : "");
+      caixa.textContent = texto;
+    }
+
+    async function api(url, opcoes) {
+      const resposta = await fetch(url, opcoes);
+      const dados = await resposta.json().catch(() => ({}));
+      if (!resposta.ok || dados.ok === false) {
+        throw new Error(dados.erro || "Falha na requisição.");
+      }
+      return dados;
+    }
+
+    function atualizarEnvio() {
+      const botao = document.getElementById("enviar");
+      const bloqueio = document.getElementById("bloqueio");
+      const aviso = document.getElementById("aviso-saldo");
+      aviso.hidden = estado.saldo > 0;
+      if (!estado.selecionado) {
+        bloqueio.hidden = true;
+        botao.disabled = true;
+        return;
+      }
+      if (estado.saldo <= 0) {
+        bloqueio.hidden = false;
+        bloqueio.textContent = "Saldo zerado ($0.000). O pedido não será enviado.";
+        botao.disabled = true;
+        return;
+      }
+      if (estado.selecionado.preco > estado.saldo) {
+        bloqueio.hidden = false;
+        bloqueio.textContent = "Saldo insuficiente para este serviço.";
+        botao.disabled = true;
+        return;
+      }
+      bloqueio.hidden = true;
+      botao.disabled = false;
+    }
+
+    function desenhar() {
+      const termo = document.getElementById("busca").value.trim().toLowerCase();
+      const categoria = document.getElementById("categoria").value;
+      const visiveis = estado.servicos.filter((servico) => {
+        const combinaCategoria = !categoria || servico.categoria === categoria;
+        const alvo = (servico.nome + " " + servico.id + " " + servico.categoria).toLowerCase();
+        return combinaCategoria && (!termo || alvo.includes(termo));
+      }).slice(0, 300);
+      const grade = document.getElementById("grade");
+      if (!visiveis.length) {
+        grade.innerHTML = '<p class="vazio">Nenhum serviço encontrado.</p>';
+        return;
+      }
+      grade.innerHTML = visiveis.map((servico) => `
+        <article class="cartao${estado.selecionado && estado.selecionado.id === servico.id ? " ativo" : ""}">
+          <div class="categoria">${esc(servico.categoria)}</div>
+          <h2>${esc(servico.nome)}</h2>
+          <div class="preco"><span>USD</span><strong>${esc(servico.preco_texto)}</strong></div>
+          <p class="meta">ID ${esc(servico.id)} · ${esc(servico.prazo)}</p>
+          ${servico.info ? `<p class="info">${esc(servico.info)}</p>` : ""}
+          <div class="acoes"><button class="secundario" type="button" data-id="${esc(servico.id)}">Selecionar</button></div>
+        </article>
+      `).join("");
+    }
+
+    function selecionar(id) {
+      estado.selecionado = estado.servicos.find((servico) => servico.id === id) || null;
+      const resumo = document.getElementById("resumo-servico");
+      if (!estado.selecionado) {
+        resumo.textContent = "Selecione um serviço na lista.";
+      } else {
+        const servico = estado.selecionado;
+        resumo.textContent = `${servico.nome} · ID ${servico.id} · USD ${servico.preco_texto} · ${servico.prazo}`;
+      }
+      atualizarEnvio();
+      desenhar();
+    }
+
+    async function carregarConta() {
+      const status = document.getElementById("status");
+      const texto = document.getElementById("status-texto");
+      try {
+        const conta = await api("/api/conta");
+        estado.saldo = Number(conta.saldo) || 0;
+        status.className = "status ok";
+        texto.textContent = "Conectado";
+        document.getElementById("saldo").textContent = `USD ${conta.saldo_texto}`;
+      } catch (erro) {
+        estado.saldo = 0;
+        status.className = "status erro";
+        texto.textContent = "Sem conexão";
+        document.getElementById("saldo").textContent = "USD —";
+        mostrar(erro.message, "erro");
+      }
+      atualizarEnvio();
+    }
+
+    async function carregarServicos() {
+      try {
+        const dados = await api("/api/servicos");
+        estado.servicos = dados.servicos || [];
+        const select = document.getElementById("categoria");
+        const categorias = [...new Set(estado.servicos.map((servico) => servico.categoria))].sort();
+        select.innerHTML = '<option value="">Todas as categorias</option>' + categorias.map((categoria) =>
+          `<option value="${esc(categoria)}">${esc(categoria)}</option>`
+        ).join("");
+        desenhar();
+      } catch (erro) {
+        document.getElementById("grade").innerHTML = `<p class="vazio">${esc(erro.message)}</p>`;
+      }
+    }
+
+    document.getElementById("grade").addEventListener("click", (evento) => {
+      const botao = evento.target.closest("button[data-id]");
+      if (botao) selecionar(botao.dataset.id);
+    });
+    document.getElementById("busca").addEventListener("input", desenhar);
+    document.getElementById("categoria").addEventListener("change", desenhar);
+
+    document.getElementById("form-pedido").addEventListener("submit", async (evento) => {
+      evento.preventDefault();
+      if (!estado.selecionado) {
+        mostrar("Selecione um serviço na lista.", "erro");
+        return;
+      }
+      if (estado.saldo <= 0) {
+        atualizarEnvio();
+        mostrar("Saldo zerado ($0.000). O pedido não foi enviado.", "erro");
+        return;
+      }
+      if (estado.selecionado.preco > estado.saldo) {
+        atualizarEnvio();
+        mostrar("Saldo insuficiente para este serviço. O pedido não foi enviado.", "erro");
+        return;
+      }
+      const imei = document.getElementById("imei").value.replace(/\s+/g, "");
+      if (!/^\d{15}$/.test(imei)) {
+        mostrar("Informe um IMEI com 15 dígitos.", "erro");
+        return;
+      }
+      document.getElementById("enviar").disabled = true;
+      try {
+        const pedido = await api("/api/pedido", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ servico_id: estado.selecionado.id, imei })
+        });
+        mostrar(`${pedido.mensagem} REFERENCEID: ${pedido.referencia || "—"}`, "ok");
+        document.getElementById("referencia").value = pedido.referencia || "";
+      } catch (erro) {
+        mostrar(erro.message, "erro");
+      }
+      await carregarConta();
+    });
+
+    document.getElementById("form-status").addEventListener("submit", async (evento) => {
+      evento.preventDefault();
+      const referencia = document.getElementById("referencia").value.trim();
+      try {
+        const status = await api("/api/pedido/status", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ referencia })
+        });
+        const partes = [
+          `REFERENCEID ${status.referencia}`,
+          status.status_nome
+        ];
+        if (status.resultado) partes.push(status.resultado);
+        if (status.comentario) partes.push(status.comentario);
+        mostrar(partes.join(" · "), "ok");
+      } catch (erro) {
+        mostrar(erro.message, "erro");
+      }
+    });
+
+    carregarConta();
+    carregarServicos();
+  </script>
+</body>
+</html>

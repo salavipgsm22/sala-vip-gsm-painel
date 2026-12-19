@@ -1,0 +1,6 @@
+.env
+sala_vip.db
+__pycache__/
+*.pyc
+.venv/
+venv/
