@@ -1,0 +1,82 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SalaVipGsm;
+
+final class App
+{
+    public static function boot(string $root): void
+    {
+        Env::load($root);
+        if (session_status() !== PHP_SESSION_ACTIVE) {
+            session_start();
+        }
+        Database::pdo();
+    }
+
+    public static function json(array $payload, int $status = 200): never
+    {
+        http_response_code($status);
+        header('Content-Type: application/json; charset=utf-8');
+        echo json_encode($payload, JSON_UNESCAPED_UNICODE);
+        exit;
+    }
+
+    public static function body(): array
+    {
+        $raw = file_get_contents('php://input') ?: '';
+        $data = json_decode($raw, true);
+        return is_array($data) ? $data : $_POST;
+    }
+
+    public static function user(): ?array
+    {
+        return $_SESSION['user'] ?? null;
+    }
+
+    public static function requireUser(): array
+    {
+        $user = self::user();
+        if (!$user) {
+            self::json(['ok' => false, 'error' => 'Faça login.'], 401);
+        }
+        return $user;
+    }
+
+    public static function requireAdmin(): array
+    {
+        $user = self::requireUser();
+        if (($user['role'] ?? '') !== 'admin') {
+            self::json(['ok' => false, 'error' => 'Acesso admin.'], 403);
+        }
+        return $user;
+    }
+
+    public static function manualTools(): array
+    {
+        return [
+            ['id' => 'tool-unlocktool', 'name' => 'UnlockTool — Aluguel / Ativação', 'time' => 'Sob consulta'],
+            ['id' => 'tool-chimera', 'name' => 'Chimera Tool — Licença / Créditos', 'time' => 'Sob consulta'],
+            ['id' => 'tool-tsm', 'name' => 'TSM Tool — Aluguel / Ativação', 'time' => 'Sob consulta'],
+            ['id' => 'tool-dft', 'name' => 'DFT Pro — Aluguel / Licença', 'time' => 'Sob consulta'],
+            ['id' => 'tool-octopus', 'name' => 'Octopus Box / Digital — Créditos', 'time' => 'Sob consulta'],
+            ['id' => 'tool-amt', 'name' => 'AMT (Android Multi Tool) — Créditos', 'time' => 'Sob consulta'],
+            ['id' => 'tool-pandora', 'name' => 'Pandora Box / Digital — Licença', 'time' => 'Sob consulta'],
+        ];
+    }
+
+    public static function publicConfig(): array
+    {
+        $fx = PricingService::getUsdBrlRate();
+        return [
+            'whatsapp' => Env::get('WHATSAPP_RENTAL', '31988122950'),
+            'pix_key' => Env::get('PIX_KEY'),
+            'pix_receiver_name' => Env::get('PIX_RECEIVER_NAME'),
+            'binance_pay_id' => Env::get('BINANCE_PAY_ID', '181601956'),
+            'fx_rate' => $fx['rate'],
+            'fx_source' => $fx['source'],
+            'margin_pct' => PricingService::marginPct(),
+        ];
+    }
+}

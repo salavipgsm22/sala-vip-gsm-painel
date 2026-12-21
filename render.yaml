@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: sala-vip-gsm-painel
+    env: docker
+    healthCheckPath: /health
+    envVars:
+      - key: APP_URL
+        value: https://www.salavipgsm.com
+      - key: WHATSAPP_RENTAL
+        value: "31988122950"
+      - key: PROFIT_MARGIN_PCT
+        value: "30"
+      - key: USD_BRL_RATE
+        value: "5.80"
+      - key: BINANCE_PAY_ID
+        value: "181601956"
+      - key: PIX_KEY
+        sync: false
+      - key: PIX_RECEIVER_NAME
+        sync: false
+      - key: DHRU_BASE_URL
+        value: https://gsx.info
+      - key: DHRU_USERNAME
+        value: salavipgsm22
+      - key: DHRU_API_KEY
+        sync: false
+      - key: ADMIN_PASS
+        sync: false

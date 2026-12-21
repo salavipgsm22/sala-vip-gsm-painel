@@ -1,0 +1,6 @@
+.env
+/vendor/
+/storage/*.sqlite
+/storage/*.sqlite-journal
+/storage/fx_cache.json
+/storage/*.log
