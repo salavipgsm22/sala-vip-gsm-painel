@@ -2,6 +2,23 @@
 
 declare(strict_types=1);
 
+$healthPath = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
+$healthPath = rtrim($healthPath, '/') ?: '/';
+$healthMethod = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
+if ($healthPath === '/health' && $healthMethod === 'GET') {
+    http_response_code(200);
+    header('Content-Type: application/json');
+    echo '{"ok":true,"app":"Sala VIP GSM"}';
+    exit;
+}
+
+if (PHP_SAPI === 'cli-server') {
+    $staticFile = __DIR__ . $healthPath;
+    if ($healthPath !== '/' && is_file($staticFile)) {
+        return false;
+    }
+}
+
 $root = dirname(__DIR__);
 $autoload = $root . '/vendor/autoload.php';
 if (is_file($autoload)) {
@@ -31,10 +48,6 @@ App::boot($root);
 $path = parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH) ?: '/';
 $path = rtrim($path, '/') ?: '/';
 $method = strtoupper($_SERVER['REQUEST_METHOD'] ?? 'GET');
-
-if ($path === '/health' && $method === 'GET') {
-    App::json(['ok' => true, 'app' => 'Sala VIP GSM']);
-}
 
 if ($path === '/api/config' && $method === 'GET') {
     App::json(['ok' => true, 'config' => App::publicConfig()]);

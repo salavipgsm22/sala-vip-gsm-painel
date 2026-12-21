@@ -1,4 +1,13 @@
+DirectoryIndex index.php
+Options -MultiViews
 RewriteEngine On
-RewriteCond %{REQUEST_FILENAME} !-f
-RewriteCond %{REQUEST_FILENAME} !-d
-RewriteRule ^ index.php [QSA,L]
+RewriteBase /
+
+# Keep real files reachable, including assets/style.css and assets/logo.jpg
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+# Send /health and every other front-controller route to index.php
+RewriteRule ^health/?$ index.php [L,QSA]
+RewriteRule ^ index.php [L,QSA]
