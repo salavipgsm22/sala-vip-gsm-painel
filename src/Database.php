@@ -112,7 +112,99 @@ final class Database
         self::ensureColumn($pdo, 'wallet_topups', 'txid', 'TEXT DEFAULT \'\'');
         self::ensureColumn($pdo, 'wallet_topups', 'reviewed_at', 'TEXT DEFAULT \'\'');
 
-        self::seedDefaultSupplier($pdo);
+        self::syncDefaultSupplier($pdo);
+    }
+
+    public static function syncDefaultSupplier(?PDO $pdo = null): ?array
+    {
+        $pdo ??= self::pdo();
+        $baseUrl = rtrim(Env::get('DHRU_BASE_URL', 'https://gsx.info'), '/');
+        $username = Env::get('DHRU_USERNAME', 'salavipgsm22');
+        $apiKey = Env::get('DHRU_API_KEY');
+        if ($baseUrl === '' || $username === '' || $apiKey === '') {
+            return self::activeGsx($pdo);
+        }
+
+        $margin = (float) Env::get('PROFIT_MARGIN_PCT', '30');
+        if ($margin <= 0) {
+            $margin = 30.0;
+        }
+
+        $existing = self::gsxRow($pdo);
+        if ($existing) {
+            $keepMargin = (float) ($existing['margin_pct'] ?? 0);
+            if ($keepMargin <= 0) {
+                $keepMargin = $margin;
+            }
+            $stmt = $pdo->prepare(
+                'UPDATE suppliers SET name = ?, base_url = ?, username = ?, api_key = ?, margin_pct = ?, active = 1 WHERE id = ?'
+            );
+            $stmt->execute(['GSX Info', $baseUrl, $username, $apiKey, $keepMargin, $existing['id']]);
+        } else {
+            $stmt = $pdo->prepare(
+                'INSERT INTO suppliers (name, base_url, username, api_key, margin_pct, active, created_at)
+                 VALUES (?, ?, ?, ?, ?, 1, ?)'
+            );
+            $stmt->execute(['GSX Info', $baseUrl, $username, $apiKey, $margin, gmdate('c')]);
+        }
+
+        return self::activeGsx($pdo);
+    }
+
+    public static function activeGsx(?PDO $pdo = null): ?array
+    {
+        $pdo ??= self::pdo();
+        foreach (self::supplierRows($pdo) as $row) {
+            if ((int) ($row['active'] ?? 0) === 1 && self::isGsx($row)) {
+                return $row;
+            }
+        }
+        return null;
+    }
+
+    /** @return list<array<string, mixed>> */
+    public static function publicSuppliers(?PDO $pdo = null): array
+    {
+        $pdo ??= self::pdo();
+        $out = [];
+        foreach (self::supplierRows($pdo) as $row) {
+            $out[] = [
+                'id' => (int) $row['id'],
+                'name' => (string) $row['name'],
+                'base_url' => (string) $row['base_url'],
+                'username' => (string) $row['username'],
+                'margin_pct' => (float) $row['margin_pct'],
+                'active' => (int) $row['active'],
+            ];
+        }
+        return $out;
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function supplierRows(PDO $pdo): array
+    {
+        $stmt = $pdo->query('SELECT * FROM suppliers ORDER BY id ASC');
+        $rows = $stmt ? $stmt->fetchAll() : [];
+        return is_array($rows) ? $rows : [];
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function isGsx(array $row): bool
+    {
+        $url = strtolower((string) ($row['base_url'] ?? ''));
+        $name = strtolower(trim((string) ($row['name'] ?? '')));
+        return str_contains($url, 'gsx.info') || $name === 'gsx info';
+    }
+
+    /** @return array<string, mixed>|null */
+    private static function gsxRow(PDO $pdo): ?array
+    {
+        foreach (self::supplierRows($pdo) as $row) {
+            if (self::isGsx($row)) {
+                return $row;
+            }
+        }
+        return null;
     }
 
     private static function ensureColumn(PDO $pdo, string $table, string $column, string $definition): void
@@ -131,25 +223,4 @@ final class Database
         }
     }
 
-    private static function seedDefaultSupplier(PDO $pdo): void
-    {
-        $count = (int) $pdo->query('SELECT COUNT(*) FROM suppliers')->fetchColumn();
-        if ($count > 0) {
-            return;
-        }
-
-        $baseUrl = rtrim(Env::get('DHRU_BASE_URL', 'https://gsx.info'), '/');
-        $username = Env::get('DHRU_USERNAME', 'salavipgsm22');
-        $apiKey = Env::get('DHRU_API_KEY');
-        if ($baseUrl === '' || $username === '' || $apiKey === '') {
-            return;
-        }
-
-        $margin = (float) Env::get('PROFIT_MARGIN_PCT', '30');
-        $stmt = $pdo->prepare(
-            'INSERT INTO suppliers (name, base_url, username, api_key, margin_pct, active, created_at)
-             VALUES (?, ?, ?, ?, ?, 1, ?)'
-        );
-        $stmt->execute(['GSX Info', $baseUrl, $username, $apiKey, $margin > 0 ? $margin : 30.0, gmdate('c')]);
-    }
 }

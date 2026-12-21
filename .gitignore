@@ -1,6 +1,10 @@
 .env
-/vendor/
-/storage/*.sqlite
-/storage/*.sqlite-journal
+.env.*
+!.env.example
+vendor/
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.db
 /storage/fx_cache.json
 /storage/*.log

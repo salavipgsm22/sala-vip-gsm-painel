@@ -9,8 +9,26 @@ final class DhruClient
     public static function defaultSupplier(): ?array
     {
         $pdo = Database::pdo();
-        $row = $pdo->query('SELECT * FROM suppliers WHERE active = 1 ORDER BY id ASC LIMIT 1')->fetch();
-        return $row ?: null;
+        $row = Database::activeGsx($pdo);
+        if (!$row) {
+            $row = Database::syncDefaultSupplier($pdo);
+        }
+        if ($row) {
+            return $row;
+        }
+        $fallback = $pdo->query('SELECT * FROM suppliers WHERE active = 1 ORDER BY id ASC LIMIT 1')->fetch();
+        return $fallback ?: null;
+    }
+
+    public static function redact(string $message): string
+    {
+        $secrets = [Env::get('DHRU_API_KEY'), Env::get('ADMIN_PASS')];
+        foreach ($secrets as $secret) {
+            if ($secret !== '') {
+                $message = str_replace($secret, '[oculto]', $message);
+            }
+        }
+        return $message;
     }
 
     public static function call(string $action, array $extra = [], ?array $supplier = null): array
@@ -42,13 +60,21 @@ final class DhruClient
         $error = curl_error($ch);
         curl_close($ch);
 
-        if (!is_string($body) || $body === '' || $code >= 400) {
-            throw new \RuntimeException($error !== '' ? 'Não foi possível concluir a operação agora.' : 'A API não respondeu.');
+        if ($body === false || $error !== '') {
+            $detail = $error !== '' ? $error : 'falha na conexão';
+            $suffix = $code > 0 ? ' (HTTP ' . $code . ')' : '';
+            throw new \RuntimeException(self::redact('cURL: ' . $detail . $suffix));
+        }
+        if (!is_string($body) || trim($body) === '') {
+            throw new \RuntimeException('Resposta vazia (HTTP ' . $code . ').');
+        }
+        if ($code >= 400 || $code === 0) {
+            throw new \RuntimeException('HTTP ' . $code . ' ao consultar o fornecedor.');
         }
 
         $data = json_decode($body, true);
         if (!is_array($data)) {
-            throw new \RuntimeException('A API não retornou JSON.');
+            throw new \RuntimeException('Resposta inválida: não é JSON (HTTP ' . $code . ').');
         }
         return $data;
     }
@@ -62,14 +88,14 @@ final class DhruClient
         if (is_array($erro) && isset($erro[0])) {
             $item = $erro[0];
             if (is_array($item)) {
-                return (string) ($item['MESSAGE'] ?? $item['message'] ?? 'A solicitação foi recusada.');
+                return self::redact((string) ($item['MESSAGE'] ?? $item['message'] ?? 'A solicitação foi recusada.'));
             }
-            return (string) $item;
+            return self::redact((string) $item);
         }
         if (is_array($erro)) {
-            return (string) ($erro['MESSAGE'] ?? $erro['message'] ?? 'A solicitação foi recusada.');
+            return self::redact((string) ($erro['MESSAGE'] ?? $erro['message'] ?? 'A solicitação foi recusada.'));
         }
-        return (string) $erro;
+        return self::redact((string) $erro);
     }
 
     public static function successBlock(array $data): array

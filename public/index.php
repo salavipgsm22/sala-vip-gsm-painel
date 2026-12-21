@@ -85,7 +85,9 @@ if ($path === '/api/auth/login' && $method === 'POST') {
     $email = WalletService::normalize((string) ($body['email'] ?? ''));
     $password = trim((string) ($body['password'] ?? ''));
     $adminPass = Env::get('ADMIN_PASS');
-    if ($adminPass !== '' && $password === $adminPass && in_array($email, ['admin', 'admin@salavipgsm.local'], true)) {
+    $isAdminLogin = App::sameSecret('admin', $email) || App::sameSecret('admin@salavipgsm.local', $email);
+    if ($isAdminLogin && App::sameSecret($adminPass, $password)) {
+        session_regenerate_id(true);
         $_SESSION['user'] = ['id' => 0, 'name' => 'Admin Sala VIP', 'email' => 'admin@salavipgsm.local', 'role' => 'admin'];
         WalletService::ensure('admin@salavipgsm.local');
         App::json(['ok' => true, 'user' => $_SESSION['user']]);
@@ -96,6 +98,7 @@ if ($path === '/api/auth/login' && $method === 'POST') {
     if (!$user || !password_verify($password, (string) $user['password_hash'])) {
         App::json(['ok' => false, 'error' => 'Credenciais inválidas.'], 401);
     }
+    session_regenerate_id(true);
     $_SESSION['user'] = [
         'id' => (int) $user['id'],
         'name' => (string) $user['name'],
@@ -118,9 +121,28 @@ if ($path === '/api/manual-tools' && $method === 'GET') {
 
 if ($path === '/api/services' && $method === 'GET') {
     try {
+        if (Env::get('DHRU_API_KEY') === '') {
+            $fx = PricingService::getUsdBrlRate();
+            App::json([
+                'ok' => true,
+                'services' => [],
+                'warning' => App::missingDhruMessage(),
+                'fx_rate' => $fx['rate'],
+                'fx_source' => $fx['source'],
+                'margin_pct' => PricingService::marginPct(),
+            ]);
+        }
         $supplier = DhruClient::defaultSupplier();
         if (!$supplier) {
-            App::json(['ok' => false, 'error' => 'Nenhum fornecedor ativo.'], 400);
+            $fx = PricingService::getUsdBrlRate();
+            App::json([
+                'ok' => true,
+                'services' => [],
+                'warning' => 'Nenhum fornecedor ativo. Confira DHRU_API_KEY no Environment do Render.',
+                'fx_rate' => $fx['rate'],
+                'fx_source' => $fx['source'],
+                'margin_pct' => PricingService::marginPct(),
+            ]);
         }
         $fx = PricingService::getUsdBrlRate();
         $margin = (float) ($supplier['margin_pct'] ?? PricingService::marginPct());
@@ -130,6 +152,16 @@ if ($path === '/api/services' && $method === 'GET') {
             App::json(['ok' => false, 'error' => $erro], 502);
         }
         $services = DhruClient::extractServices($raw, $margin, (float) $fx['rate']);
+        if ($services === []) {
+            App::json([
+                'ok' => true,
+                'services' => [],
+                'warning' => 'Fornecedor ativo, mas a API não retornou serviços.',
+                'fx_rate' => $fx['rate'],
+                'fx_source' => $fx['source'],
+                'margin_pct' => $margin,
+            ]);
+        }
         $admin = (App::user()['role'] ?? '') === 'admin';
         if (!$admin) {
             $services = array_map(static function (array $item): array {
@@ -151,7 +183,7 @@ if ($path === '/api/services' && $method === 'GET') {
             'margin_pct' => $margin,
         ]);
     } catch (Throwable $e) {
-        App::json(['ok' => false, 'error' => 'Não foi possível carregar os serviços agora.'], 502);
+        App::json(['ok' => false, 'error' => DhruClient::redact($e->getMessage() ?: 'Falha ao consultar o fornecedor.')], 502);
     }
 }
 
@@ -201,6 +233,71 @@ if ($path === '/api/admin/topups/reject' && $method === 'POST') {
     }
 }
 
+if ($path === '/api/admin/suppliers' && $method === 'GET') {
+    App::requireAdmin();
+    App::json(['ok' => true, 'suppliers' => Database::publicSuppliers()]);
+}
+
+if ($path === '/api/admin/suppliers' && $method === 'POST') {
+    App::requireAdmin();
+    $body = App::body();
+    $id = (int) ($body['id'] ?? 0);
+    $margin = (float) ($body['margin_pct'] ?? -1);
+    if ($id <= 0 || $margin < 0) {
+        App::json(['ok' => false, 'error' => 'Informe o fornecedor e a margem.'], 400);
+    }
+    $stmt = Database::pdo()->prepare('UPDATE suppliers SET margin_pct = ? WHERE id = ?');
+    $stmt->execute([$margin, $id]);
+    App::json(['ok' => true, 'suppliers' => Database::publicSuppliers()]);
+}
+
+if ($path === '/api/admin/dhru-test' && $method === 'POST') {
+    App::requireAdmin();
+    try {
+        $supplier = DhruClient::defaultSupplier();
+        if (!$supplier) {
+            App::json(['ok' => false, 'status' => 'sem_fornecedor', 'error' => App::missingDhruMessage()], 400);
+        }
+        $raw = DhruClient::call('accountinfo', [], $supplier);
+        $erro = DhruClient::errorMessage($raw);
+        if ($erro) {
+            App::json([
+                'ok' => false,
+                'status' => 'api_error',
+                'error' => $erro,
+                'supplier' => [
+                    'name' => (string) $supplier['name'],
+                    'base_url' => (string) $supplier['base_url'],
+                    'username' => (string) $supplier['username'],
+                    'active' => (int) $supplier['active'],
+                ],
+            ], 502);
+        }
+        $account = DhruClient::parseAccount($raw);
+        App::json([
+            'ok' => true,
+            'status' => 'conectado',
+            'supplier' => [
+                'name' => (string) $supplier['name'],
+                'base_url' => (string) $supplier['base_url'],
+                'username' => (string) $supplier['username'],
+                'active' => (int) $supplier['active'],
+                'margin_pct' => (float) $supplier['margin_pct'],
+            ],
+            'account' => [
+                'currency' => $account['currency'],
+                'credit' => $account['saldo_numerico'],
+            ],
+        ]);
+    } catch (Throwable $e) {
+        App::json([
+            'ok' => false,
+            'status' => 'falha',
+            'error' => DhruClient::redact($e->getMessage() ?: 'Falha ao consultar o fornecedor.'),
+        ], 502);
+    }
+}
+
 if ($path === '/api/orders' && $method === 'GET') {
     $user = App::requireUser();
     $pdo = Database::pdo();
@@ -230,9 +327,12 @@ if ($path === '/api/orders/place' && $method === 'POST') {
         App::json(['ok' => false, 'error' => 'Informe Service ID e IMEI/Serial.'], 400);
     }
     try {
+        if (Env::get('DHRU_API_KEY') === '') {
+            App::json(['ok' => false, 'error' => App::missingDhruMessage()], 400);
+        }
         $supplier = DhruClient::defaultSupplier();
         if (!$supplier) {
-            App::json(['ok' => false, 'error' => 'Nenhum fornecedor ativo.'], 400);
+            App::json(['ok' => false, 'error' => 'Nenhum fornecedor ativo. Confira DHRU_API_KEY no Environment do Render.'], 400);
         }
         $fx = PricingService::getUsdBrlRate();
         $margin = (float) ($supplier['margin_pct'] ?? PricingService::marginPct());
@@ -353,8 +453,17 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     * { box-sizing:border-box; margin:0; padding:0; font-family:system-ui,sans-serif; }
     body { background:var(--bg); color:var(--text); }
     header, main, footer { max-width:1280px; margin:0 auto; padding:16px 20px; }
-    header { display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap; }
+    header { display:flex; justify-content:flex-start; align-items:center; gap:16px; flex-wrap:wrap; }
+    #authBar { margin:0; display:flex; align-items:center; justify-content:flex-start; gap:8px; flex-wrap:wrap; }
+    .login-label { color:var(--gold); font-weight:700; white-space:nowrap; }
+    #authBar input { width:150px; }
+    .badge { border:1px solid var(--gold); color:var(--gold); border-radius:999px; padding:4px 10px; font-size:0.85rem; white-space:nowrap; }
     .brand { display:flex; align-items:center; gap:10px; }
+    @media (max-width:720px) {
+      header { align-items:flex-start; }
+      #authBar { width:100%; justify-content:flex-start; }
+      #authBar input { width:100%; }
+    }
     .brand img { width:46px; height:46px; border-radius:50%; }
     .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-bottom:16px; }
     .row { display:flex; gap:8px; flex-wrap:wrap; margin:8px 0; }
@@ -376,8 +485,16 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
 </head>
 <body>
   <header>
+    <div id="authBar">
+      <span class="login-label">Entrar na conta</span>
+      <input id="authName" placeholder="Seu nome" autocomplete="name" hidden />
+      <input id="authEmail" placeholder="E-mail ou admin" autocomplete="username" />
+      <input id="authPass" type="password" placeholder="Senha" autocomplete="current-password" />
+      <button type="button" id="authSubmit" onclick="submitAuth()">Entrar</button>
+      <button class="sec" type="button" onclick="toggleAuth()">Criar conta</button>
+      <p class="warn" id="loginError" hidden></p>
+    </div>
     <div class="brand"><img src="/assets/logo.jpg" alt="Sala VIP GSM" /><b>Sala VIP GSM</b></div>
-    <div id="authBar"><span class="muted">Carteira: R$ 0,00</span></div>
   </header>
   <main>
     <div class="hero">
@@ -389,6 +506,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
 
     <div class="card">
       <h2>Catálogo de Serviços</h2>
+      <div id="catalogNotice" class="warn"<?= !empty($config['dhru_configured']) ? ' hidden' : '' ?>>Configure DHRU_API_KEY no Environment do Render para ativar o catálogo. O painel continua no ar.</div>
       <div class="row">
         <input id="searchInput" placeholder="Buscar por ID ou nome..." oninput="renderServices()" />
         <select id="groupFilter" onchange="renderServices()"><option value="">Todas as categorias</option></select>
@@ -419,9 +537,11 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         <input id="topupAmount" type="number" min="1" step="0.01" placeholder="Valor em R$" oninput="renderTopupMethod()" />
       </div>
       <div id="pixPane">
-        <p>Chave PIX: <b id="pixKey">Configure PIX_KEY no .env / Render</b></p>
-        <p class="muted">Recebedor: <span id="pixName">-</span></p>
-        <button class="sec" type="button" onclick="copyText(document.getElementById('pixKey').textContent)">Copiar Chave PIX</button>
+        <?php $pixKey = (string) ($config['pix_key'] ?? ''); $pixName = (string) ($config['pix_receiver_name'] ?? ''); ?>
+        <div id="pixMissing" class="warn"<?= $pixKey !== '' ? ' hidden' : '' ?>>Configure PIX_KEY e PIX_RECEIVER_NAME no Environment do Render para exibir a chave. A recarga continua disponível.</div>
+        <p id="pixKeyLine"<?= $pixKey === '' ? ' hidden' : '' ?>>Chave PIX: <b id="pixKey"><?= htmlspecialchars($pixKey, ENT_QUOTES, 'UTF-8') ?></b></p>
+        <p class="muted">Recebedor: <span id="pixName"><?= $pixName !== '' ? htmlspecialchars($pixName, ENT_QUOTES, 'UTF-8') : '-' ?></span></p>
+        <button id="copyPix" class="sec" type="button" onclick="copyText(document.getElementById('pixKey').textContent)"<?= $pixKey === '' ? ' disabled' : '' ?>>Copiar Chave PIX</button>
         <div class="warn">Depois de pagar, informe o comprovante abaixo. Se precisar, envie também no WhatsApp <?= $whatsapp ?>.</div>
       </div>
       <div id="binancePane" hidden>
@@ -446,16 +566,6 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       </table>
     </div>
 
-    <div class="card" id="authBox">
-      <h2 id="authTitle">Entrar na Conta</h2>
-      <div class="row"><input id="authName" placeholder="Seu nome" /></div>
-      <div class="row"><input id="authEmail" placeholder="E-mail" /></div>
-      <div class="row"><input id="authPass" type="password" placeholder="Senha" /></div>
-      <div class="row">
-        <button onclick="submitAuth()">Confirmar</button>
-        <button class="sec" onclick="toggleAuth()">Login / Cadastro</button>
-      </div>
-    </div>
 
     <div class="card">
       <h2>Enviar Pedido</h2>
@@ -470,7 +580,15 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     </div>
 
     <div class="card" id="adminBox" hidden>
-      <h2>Admin — Recargas Pendentes</h2>
+      <h2>Admin — Fornecedores</h2>
+      <p id="supplierLine" class="muted">Carregando fornecedor...</p>
+      <div class="row">
+        <input id="supplierMargin" type="number" min="0" step="0.1" placeholder="Margem %" />
+        <button type="button" onclick="saveMargin()">Salvar margem</button>
+        <button class="sec" type="button" onclick="testDhru()">Testar conexão DHRU</button>
+      </div>
+      <pre id="dhruTestOut">Aguardando teste.</pre>
+      <h3 style="margin-top:14px;">Recargas pendentes</h3>
       <table>
         <thead><tr><th>#</th><th>Usuário</th><th>Método</th><th>R$</th><th>USD</th><th>TXID</th><th>Ações</th></tr></thead>
         <tbody id="topupsBody"><tr><td colspan="7">Nenhuma recarga pendente.</td></tr></tbody>
@@ -492,7 +610,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     <a href="https://wa.me/55<?= $whatsapp ?>" target="_blank" rel="noopener">WhatsApp: <?= $whatsapp ?></a>
   </footer>
   <script>
-    let authMode = "login", currentUser = null, allServices = [], ordersCache = [], appConfig = {};
+    let authMode = "login", currentUser = null, allServices = [], ordersCache = [], appConfig = {}, catalogWarning = "";
     const out = (d) => document.getElementById("apiOutput").textContent = typeof d === "string" ? d : JSON.stringify(d, null, 2);
     const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
     async function api(url, opts) {
@@ -502,15 +620,40 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     function copyText(texto) {
       navigator.clipboard.writeText(texto || "").then(() => out("Copiado.")).catch(() => out("Não foi possível copiar."));
     }
-    function toggleAuth() { authMode = authMode === "login" ? "register" : "login"; document.getElementById("authTitle").textContent = authMode === "login" ? "Entrar na Conta" : "Criar Conta"; }
+    function renderLoggedOut() {
+      document.getElementById("authBar").innerHTML = `
+        <span class="login-label">Entrar na conta</span>
+        <input id="authName" placeholder="Seu nome" autocomplete="name" hidden />
+        <input id="authEmail" placeholder="E-mail ou admin" autocomplete="username" />
+        <input id="authPass" type="password" placeholder="Senha" autocomplete="current-password" />
+        <button type="button" id="authSubmit" onclick="submitAuth()">Entrar</button>
+        <button class="sec" type="button" onclick="toggleAuth()">Criar conta</button>
+        <p class="warn" id="loginError" hidden></p>`;
+      authMode = "login";
+    }
+    function toggleAuth() {
+      authMode = authMode === "login" ? "register" : "login";
+      const name = document.getElementById("authName");
+      const submit = document.getElementById("authSubmit");
+      const label = document.querySelector("#authBar .login-label");
+      if (name) name.hidden = authMode === "login";
+      if (submit) submit.textContent = authMode === "login" ? "Entrar" : "Cadastrar";
+      if (label) label.textContent = authMode === "login" ? "Entrar na conta" : "Criar conta";
+    }
     async function submitAuth() {
+      const err = document.getElementById("loginError");
+      err.hidden = true;
       const url = authMode === "login" ? "/api/auth/login" : "/api/auth/register";
       const data = await api(url, { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({
         name: document.getElementById("authName").value.trim(),
         email: document.getElementById("authEmail").value.trim(),
         password: document.getElementById("authPass").value.trim()
       })});
-      if (!data.ok) return out(data);
+      if (!data.ok) {
+        err.hidden = false;
+        err.textContent = data.error || "Não foi possível entrar.";
+        return;
+      }
       await loadSession();
     }
     async function logout() { await api("/api/auth/logout", { method:"POST" }); await loadSession(); }
@@ -520,20 +663,29 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       appConfig = data.config || {};
       document.getElementById("kpiRate").textContent = "R$ " + Number(appConfig.fx_rate || 0).toFixed(2);
       document.getElementById("kpiMargin").textContent = (appConfig.margin_pct || 30) + "%";
-      document.getElementById("pixKey").textContent = appConfig.pix_key || "Configure PIX_KEY no .env / Render";
+      const pixKey = String(appConfig.pix_key || "").trim();
+      document.getElementById("pixMissing").hidden = pixKey !== "";
+      document.getElementById("pixKeyLine").hidden = pixKey === "";
+      document.getElementById("pixKey").textContent = pixKey;
+      document.getElementById("copyPix").disabled = pixKey === "";
       document.getElementById("pixName").textContent = appConfig.pix_receiver_name || "-";
       document.getElementById("binanceId").textContent = appConfig.binance_pay_id || "181601956";
+      if (appConfig.dhru_configured === false) {
+        catalogWarning = "Configure DHRU_API_KEY no Environment do Render para ativar o catálogo. O painel continua no ar.";
+        document.getElementById("catalogNotice").hidden = false;
+        document.getElementById("catalogNotice").textContent = catalogWarning;
+      }
       const bar = document.getElementById("authBar");
       if (currentUser) {
-        bar.innerHTML = `<span>${esc(currentUser.email)}</span> <b>Carteira: R$ ${Number(currentUser.balance_brl || 0).toFixed(2)}</b> <button class="sec" onclick="logout()">Sair</button>`;
-        document.getElementById("authBox").hidden = true;
+        const badge = currentUser.role === "admin" ? "Admin" : esc(currentUser.name || currentUser.email);
+        const adminLink = currentUser.role === "admin" ? `<a href="#adminBox">Fornecedores</a>` : "";
+        bar.innerHTML = `<span class="badge">${badge}</span> <b>R$ ${Number(currentUser.balance_brl || 0).toFixed(2)}</b> ${adminLink} <button class="sec" type="button" onclick="logout()">Sair</button>`;
         document.getElementById("topupUser").value = currentUser.email;
         document.getElementById("adminBox").hidden = currentUser.role !== "admin";
-        if (currentUser.role === "admin") loadTopups();
+        if (currentUser.role === "admin") { loadTopups(); loadSuppliers(); }
         loadOrders();
       } else {
-        bar.innerHTML = `<span class="muted">Carteira: R$ 0,00</span>`;
-        document.getElementById("authBox").hidden = false;
+        renderLoggedOut();
         document.getElementById("adminBox").hidden = true;
       }
       renderTopupMethod();
@@ -562,10 +714,27 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     }
     async function loadServices() {
       const data = await api("/api/services");
+      const notice = document.getElementById("catalogNotice");
       if (!data.ok) {
-        document.getElementById("servicesBody").innerHTML = `<tr><td colspan="4">${esc(data.error || "Falha ao carregar.")}</td></tr>`;
+        catalogWarning = data.error || "Falha ao carregar.";
+        notice.hidden = false;
+        notice.textContent = catalogWarning;
+        allServices = [];
+        document.getElementById("kpiCount").textContent = "0";
+        renderServices();
         return;
       }
+      if (data.warning) {
+        catalogWarning = data.warning;
+        notice.hidden = false;
+        notice.textContent = catalogWarning;
+        allServices = [];
+        document.getElementById("kpiCount").textContent = "0";
+        renderServices();
+        return;
+      }
+      catalogWarning = "";
+      notice.hidden = true;
       allServices = data.services || [];
       document.getElementById("kpiCount").textContent = allServices.length;
       const groups = [...new Set(allServices.map(s => s.group))].sort();
@@ -573,6 +742,11 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       renderServices();
     }
     function renderServices() {
+      if (catalogWarning) {
+        document.getElementById("servicesHead").innerHTML = "<tr><th>ID</th><th>Serviço</th><th>Prazo</th><th>Preço</th></tr>";
+        document.getElementById("servicesBody").innerHTML = `<tr><td colspan="4">${esc(catalogWarning)}</td></tr>`;
+        return;
+      }
       const q = document.getElementById("searchInput").value.toLowerCase().trim();
       const g = document.getElementById("groupFilter").value;
       const admin = currentUser && currentUser.role === "admin";
@@ -624,6 +798,31 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     async function checkStatus() {
       out(await api("/api/orders/status", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ reference_id: document.getElementById("refInput").value.trim() }) }));
       loadOrders();
+    }
+    let supplierId = 0;
+    async function loadSuppliers() {
+      const data = await api("/api/admin/suppliers");
+      const row = (data.suppliers || []).find(s => Number(s.active) === 1) || (data.suppliers || [])[0];
+      const line = document.getElementById("supplierLine");
+      if (!data.ok || !row) {
+        line.textContent = data.error || "Nenhum fornecedor ativo.";
+        return;
+      }
+      supplierId = Number(row.id);
+      line.textContent = `${row.name} · ${row.base_url} · ${row.username} · ativo ${row.active} · margem ${row.margin_pct}%`;
+      document.getElementById("supplierMargin").value = row.margin_pct;
+    }
+    async function saveMargin() {
+      const data = await api("/api/admin/suppliers", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({
+        id: supplierId,
+        margin_pct: document.getElementById("supplierMargin").value
+      })});
+      document.getElementById("dhruTestOut").textContent = JSON.stringify(data, null, 2);
+      if (data.ok) loadSuppliers();
+    }
+    async function testDhru() {
+      const data = await api("/api/admin/dhru-test", { method:"POST" });
+      document.getElementById("dhruTestOut").textContent = JSON.stringify(data, null, 2);
     }
     async function loadTopups() {
       const data = await api("/api/admin/topups");

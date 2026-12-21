@@ -10,9 +10,26 @@ final class App
     {
         Env::load($root);
         if (session_status() !== PHP_SESSION_ACTIVE) {
+            $https = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+                || strtolower((string) ($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '')) === 'https';
+            session_set_cookie_params([
+                'lifetime' => 0,
+                'path' => '/',
+                'secure' => $https,
+                'httponly' => true,
+                'samesite' => 'Lax',
+            ]);
             session_start();
         }
         Database::pdo();
+    }
+
+    public static function sameSecret(string $known, string $given): bool
+    {
+        if ($known === '' || $given === '') {
+            return false;
+        }
+        return hash_equals($known, $given);
     }
 
     public static function json(array $payload, int $status = 200): never
@@ -73,10 +90,17 @@ final class App
             'whatsapp' => Env::get('WHATSAPP_RENTAL', '31988122950'),
             'pix_key' => Env::get('PIX_KEY'),
             'pix_receiver_name' => Env::get('PIX_RECEIVER_NAME'),
+            'pix_configured' => Env::get('PIX_KEY') !== '',
             'binance_pay_id' => Env::get('BINANCE_PAY_ID', '181601956'),
+            'dhru_configured' => Env::get('DHRU_API_KEY') !== '',
             'fx_rate' => $fx['rate'],
             'fx_source' => $fx['source'],
             'margin_pct' => PricingService::marginPct(),
         ];
+    }
+
+    public static function missingDhruMessage(): string
+    {
+        return 'Configure DHRU_API_KEY no Environment do Render para ativar o catálogo. O painel continua no ar.';
     }
 }

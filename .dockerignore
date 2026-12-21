@@ -1,0 +1,11 @@
+.env
+.env.*
+!.env.example
+.git
+vendor
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.db
+storage/fx_cache.json
+storage/*.log
