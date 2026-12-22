@@ -114,6 +114,7 @@ final class Database
         self::ensureColumn($pdo, 'users', 'verified', 'INTEGER NOT NULL DEFAULT 1');
         self::ensureColumn($pdo, 'users', 'verify_token', 'TEXT NOT NULL DEFAULT \'\'');
         self::ensureColumn($pdo, 'users', 'google_sub', 'TEXT NOT NULL DEFAULT \'\'');
+        self::ensureColumn($pdo, 'users', 'verify_expires', 'TEXT NOT NULL DEFAULT \'\'');
 
         self::syncDefaultSupplier($pdo);
     }

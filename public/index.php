@@ -72,29 +72,46 @@ if ($path === '/api/auth/register' && $method === 'POST') {
     if (strlen($name) < 2 || !str_contains($email, '@') || strlen($password) < 6) {
         App::json(['ok' => false, 'error' => 'Dados inválidos.'], 400);
     }
-    try {
-        $token = AccountGate::newToken();
-        $stmt = Database::pdo()->prepare(
-            'INSERT INTO users (name, email, password_hash, role, verified, verify_token) VALUES (?, ?, ?, \'client\', 0, ?)'
-        );
-        $stmt->execute([$name, $email, password_hash($password, PASSWORD_DEFAULT), $token]);
-        WalletService::ensure($email);
-        $url = AccountGate::verifyUrl($token);
-        $sent = AccountGate::sendActivation($email, $name, $url);
-        $payload = [
+    $token = AccountGate::newToken();
+    $expires = AccountGate::tokenExpiresAt();
+    $existingStmt = Database::pdo()->prepare('SELECT id, password_hash, verified FROM users WHERE email = ?');
+    $existingStmt->execute([$email]);
+    $existing = $existingStmt->fetch();
+    if ($existing) {
+        if ((int) ($existing['verified'] ?? 1) === 1 || !password_verify($password, (string) $existing['password_hash'])) {
+            App::json(['ok' => false, 'error' => 'E-mail já existe.'], 409);
+        }
+        Database::pdo()->prepare('UPDATE users SET name = ?, verify_token = ?, verify_expires = ? WHERE id = ? AND verified = 0')
+            ->execute([$name, $token, $expires, (int) $existing['id']]);
+    } else {
+        try {
+            $stmt = Database::pdo()->prepare(
+                'INSERT INTO users (name, email, password_hash, role, verified, verify_token, verify_expires) VALUES (?, ?, ?, \'client\', 0, ?, ?)'
+            );
+            $stmt->execute([$name, $email, password_hash($password, PASSWORD_DEFAULT), $token, $expires]);
+        } catch (Throwable) {
+            App::json(['ok' => false, 'error' => 'E-mail já existe.'], 409);
+        }
+    }
+    WalletService::ensure($email);
+    $url = AccountGate::verifyUrl($token);
+    if (AccountGate::emailConfigured()) {
+        if (!AccountGate::sendActivation($email, $name, $url)) {
+            App::json(['ok' => false, 'error' => 'Conta criada, mas o e-mail de liberação não saiu. Tente de novo em instantes.'], 502);
+        }
+        App::json([
             'ok' => true,
             'pending' => true,
-            'message' => $sent
-                ? 'Conta criada. Entre com Google ou clique no link enviado ao seu e-mail para liberar o login.'
-                : 'Conta criada. Entre com Google ou clique no link para liberar o login.',
-        ];
-        if (!$sent) {
-            $payload['activation_url'] = $url;
-        }
-        App::json($payload);
-    } catch (Throwable) {
-        App::json(['ok' => false, 'error' => 'E-mail já existe.'], 409);
+            'message' => 'Conta criada. Abra o e-mail e clique no link para liberar o login. O link vale por 45 minutos.',
+        ]);
     }
+    App::json([
+        'ok' => true,
+        'pending' => true,
+        'email_pending' => true,
+        'message' => 'Conta criada. Clique no link para liberar o login. Ele vale por 45 minutos e só funciona uma vez.',
+        'activation_url' => $url,
+    ]);
 }
 
 if ($path === '/auth/verify' && $method === 'GET') {
@@ -103,41 +120,52 @@ if ($path === '/auth/verify' && $method === 'GET') {
         header('Location: /?login=link-invalido');
         exit;
     }
-    $stmt = Database::pdo()->prepare('SELECT id FROM users WHERE verify_token = ? AND verified = 0');
+    $stmt = Database::pdo()->prepare('SELECT id, verify_expires FROM users WHERE verify_token = ? AND verified = 0');
     $stmt->execute([$token]);
     $row = $stmt->fetch();
     if (!$row) {
         header('Location: /?login=link-invalido');
         exit;
     }
-    Database::pdo()->prepare('UPDATE users SET verified = 1, verify_token = \'\' WHERE id = ?')->execute([(int) $row['id']]);
+    if (AccountGate::tokenExpired((string) ($row['verify_expires'] ?? ''))) {
+        Database::pdo()->prepare('UPDATE users SET verify_token = \'\', verify_expires = \'\' WHERE id = ?')->execute([(int) $row['id']]);
+        header('Location: /?login=link-expirado');
+        exit;
+    }
+    Database::pdo()->prepare('UPDATE users SET verified = 1, verify_token = \'\', verify_expires = \'\' WHERE id = ? AND verify_token = ? AND verified = 0')
+        ->execute([(int) $row['id'], $token]);
+    $check = Database::pdo()->prepare('SELECT verified, verify_token FROM users WHERE id = ?');
+    $check->execute([(int) $row['id']]);
+    $after = $check->fetch();
+    if (!$after || (int) $after['verified'] !== 1 || (string) $after['verify_token'] !== '') {
+        header('Location: /?login=link-invalido');
+        exit;
+    }
     header('Location: /?login=liberado');
     exit;
 }
 
 if ($path === '/auth/google' && $method === 'GET') {
-    if (trim((string) ($_GET['create'] ?? '')) !== '1') {
-        header('Location: /?login=google-somente-cadastro');
-        exit;
-    }
     if (!AccountGate::googleConfigured()) {
         header('Location: /?login=google-indisponivel');
         exit;
     }
     $state = AccountGate::newToken();
     $_SESSION['google_state'] = $state;
-    $_SESSION['google_create'] = 1;
     header('Location: ' . AccountGate::googleStartUrl($state));
     exit;
 }
 
 if ($path === '/auth/google/callback' && $method === 'GET') {
+    if (!AccountGate::googleConfigured()) {
+        header('Location: /?login=google-indisponivel');
+        exit;
+    }
     $state = trim((string) ($_GET['state'] ?? ''));
     $code = trim((string) ($_GET['code'] ?? ''));
     $expected = (string) ($_SESSION['google_state'] ?? '');
-    $creating = (int) ($_SESSION['google_create'] ?? 0) === 1;
-    unset($_SESSION['google_state'], $_SESSION['google_create']);
-    if (!$creating || $code === '' || $expected === '' || !hash_equals($expected, $state)) {
+    unset($_SESSION['google_state']);
+    if ($code === '' || $expected === '' || !hash_equals($expected, $state)) {
         header('Location: /?login=google-falhou');
         exit;
     }
@@ -149,27 +177,30 @@ if ($path === '/auth/google/callback' && $method === 'GET') {
     $stmt = Database::pdo()->prepare('SELECT * FROM users WHERE email = ?');
     $stmt->execute([$profile['email']]);
     $user = $stmt->fetch();
-    if ($user && (int) ($user['verified'] ?? 1) === 1) {
-        header('Location: /?login=conta-ja-existe');
-        exit;
-    }
     if ($user) {
-        Database::pdo()->prepare('UPDATE users SET verified = 1, verify_token = \'\', google_sub = ?, name = ? WHERE id = ?')
-            ->execute([$profile['sub'], $profile['name'], (int) $user['id']]);
+        $linked = trim((string) ($user['google_sub'] ?? ''));
+        if ($linked !== '' && !hash_equals($linked, $profile['sub'])) {
+            header('Location: /?login=google-falhou');
+            exit;
+        }
+        Database::pdo()->prepare('UPDATE users SET verified = 1, verify_token = \'\', verify_expires = \'\', google_sub = ? WHERE id = ?')
+            ->execute([$profile['sub'], (int) $user['id']]);
         $userId = (int) $user['id'];
-        $name = $profile['name'];
+        $name = (string) $user['name'];
+        $role = (string) $user['role'];
     } else {
         $stmt = Database::pdo()->prepare(
-            'INSERT INTO users (name, email, password_hash, role, verified, verify_token, google_sub) VALUES (?, ?, ?, \'client\', 1, \'\', ?)'
+            'INSERT INTO users (name, email, password_hash, role, verified, verify_token, verify_expires, google_sub) VALUES (?, ?, ?, \'client\', 1, \'\', \'\', ?)'
         );
         $stmt->execute([$profile['name'], $profile['email'], password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT), $profile['sub']]);
         $userId = (int) Database::pdo()->lastInsertId();
         $name = $profile['name'];
+        $role = 'client';
     }
     WalletService::ensure($profile['email']);
     session_regenerate_id(true);
-    $_SESSION['user'] = ['id' => $userId, 'name' => $name, 'email' => $profile['email'], 'role' => 'client'];
-    header('Location: /?login=google-ok');
+    $_SESSION['user'] = ['id' => $userId, 'name' => $name, 'email' => $profile['email'], 'role' => $role];
+    header('Location: /');
     exit;
 }
 
@@ -192,7 +223,7 @@ if ($path === '/api/auth/login' && $method === 'POST') {
         App::json(['ok' => false, 'error' => 'Credenciais inválidas.'], 401);
     }
     if ((int) ($user['verified'] ?? 1) !== 1) {
-        App::json(['ok' => false, 'error' => 'Login ainda não liberado. Entre com Google na criação da conta ou clique no link de liberação.'], 403);
+        App::json(['ok' => false, 'error' => 'Login ainda não liberado. Entre com Google ou clique no link de liberação.'], 403);
     }
     session_regenerate_id(true);
     $_SESSION['user'] = [
@@ -560,7 +591,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       <input id="authPass" type="password" placeholder="Senha" autocomplete="current-password" />
       <button type="button" id="authSubmit" onclick="submitAuth()">Entrar</button>
       <button class="sec" type="button" onclick="toggleAuth()">Criar conta</button>
-      <button class="sec" type="button" id="googleCreate" onclick="startGoogleCreate()" hidden>Entrar com Google</button>
+      <button class="sec" type="button" id="googleCreate" onclick="startGoogleLogin()">Entrar com Google</button>
       <p class="warn" id="loginError" hidden></p>
       <p class="muted" id="activationBox" hidden></p>
     </div>
@@ -702,7 +733,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         <input id="authPass" type="password" placeholder="Senha" autocomplete="current-password" />
         <button type="button" id="authSubmit" onclick="submitAuth()">Entrar</button>
         <button class="sec" type="button" onclick="toggleAuth()">Criar conta</button>
-        <button class="sec" type="button" id="googleCreate" onclick="startGoogleCreate()" hidden>Entrar com Google</button>
+        <button class="sec" type="button" id="googleCreate" onclick="startGoogleLogin()">Entrar com Google</button>
         <p class="warn" id="loginError" hidden></p>
         <p class="muted" id="activationBox" hidden></p>`;
       authMode = "login";
@@ -715,13 +746,12 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       const google = document.getElementById("googleCreate");
       const label = document.querySelector("#authBar .login-label");
       if (name) name.hidden = authMode === "login";
-      if (google) google.hidden = authMode !== "register";
+      if (google) google.hidden = false;
       if (submit) submit.textContent = authMode === "login" ? "Entrar" : "Cadastrar";
       if (label) label.textContent = authMode === "login" ? "Entrar na conta" : "Criar conta";
     }
-    function startGoogleCreate() {
-      if (authMode !== "register") return;
-      window.location.href = "/auth/google?create=1";
+    function startGoogleLogin() {
+      window.location.href = "/auth/google";
     }
     function showLoginNotice() {
       const err = document.getElementById("loginError");
@@ -730,11 +760,9 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       const messages = {
         "liberado": "Login liberado. Entre com seu e-mail e senha.",
         "link-invalido": "Link de liberação inválido ou já usado.",
-        "google-somente-cadastro": "O Google vale só na primeira criação da conta.",
-        "google-indisponivel": "O login com Google ainda não está configurado. Use o link de liberação.",
-        "google-falhou": "Não foi possível confirmar a conta Google.",
-        "conta-ja-existe": "Esta conta já existe. Entre com e-mail e senha.",
-        "google-ok": "Conta criada com Google."
+        "google-indisponivel": "O login com Google está temporariamente indisponível. Entre com e-mail e senha ou use o link de liberação.",
+        "google-falhou": "Não foi possível confirmar a conta Google. Tente de novo ou entre com e-mail e senha.",
+        "link-expirado": "O link de liberação expirou. Crie a conta de novo ou peça um novo link."
       };
       if (!messages[code]) return;
       err.hidden = false;
@@ -761,7 +789,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         err.textContent = data.message || "Conta criada. Libere o login para entrar.";
         if (box && data.activation_url) {
           box.hidden = false;
-          box.innerHTML = 'Link de liberação: <a href="' + esc(data.activation_url) + '">clique aqui para liberar o login</a>';
+          box.innerHTML = 'O envio de e-mail ainda está sendo ativado. <a href="' + esc(data.activation_url) + '">Clique aqui para liberar o login</a>. O link vale por 45 minutos e só pode ser usado uma vez.';
         }
         return;
       }
