@@ -86,7 +86,7 @@ final class App
     public static function publicConfig(): array
     {
         $fx = PricingService::getUsdBrlRate();
-        return [
+        $config = [
             'whatsapp' => Env::get('WHATSAPP_RENTAL', '31988122950'),
             'pix_key' => Env::get('PIX_KEY'),
             'pix_receiver_name' => Env::get('PIX_RECEIVER_NAME'),
@@ -95,9 +95,12 @@ final class App
             'dhru_configured' => SupplierClient::configured(),
             'fx_rate' => $fx['rate'],
             'fx_source' => $fx['source'],
-            'margin_pct' => PricingService::marginPct(),
             'google_ready' => AccountGate::googleConfigured(),
         ];
+        if ((self::user()['role'] ?? '') === 'admin') {
+            $config['margin_pct'] = PricingService::marginPct();
+        }
+        return $config;
     }
 
     public static function missingDhruMessage(): string

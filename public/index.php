@@ -256,7 +256,6 @@ if ($path === '/api/services' && $method === 'GET') {
                 'warning' => App::missingDhruMessage(),
                 'fx_rate' => $fx['rate'],
                 'fx_source' => $fx['source'],
-                'margin_pct' => PricingService::marginPct(),
             ]);
         }
         $supplier = DhruClient::defaultSupplier();
@@ -268,7 +267,6 @@ if ($path === '/api/services' && $method === 'GET') {
                 'warning' => App::missingDhruMessage(),
                 'fx_rate' => $fx['rate'],
                 'fx_source' => $fx['source'],
-                'margin_pct' => PricingService::marginPct(),
             ]);
         }
         $fx = PricingService::getUsdBrlRate();
@@ -281,7 +279,6 @@ if ($path === '/api/services' && $method === 'GET') {
                 'warning' => 'Fornecedor ativo, mas a API não retornou serviços.',
                 'fx_rate' => $fx['rate'],
                 'fx_source' => $fx['source'],
-                'margin_pct' => $margin,
             ]);
         }
         $admin = (App::user()['role'] ?? '') === 'admin';
@@ -299,13 +296,16 @@ if ($path === '/api/services' && $method === 'GET') {
                 ];
             }, $services);
         }
-        App::json([
+        $payload = [
             'ok' => true,
             'services' => $services,
             'fx_rate' => $fx['rate'],
             'fx_source' => $fx['source'],
-            'margin_pct' => $margin,
-        ]);
+        ];
+        if ($admin) {
+            $payload['margin_pct'] = $margin;
+        }
+        App::json($payload);
     } catch (Throwable $e) {
         App::json(['ok' => false, 'error' => SupplierClient::redact($e->getMessage() ?: 'Falha ao consultar o fornecedor.')], 502);
     }
@@ -600,7 +600,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
   <main>
     <div class="hero">
       <div class="kpi"><small>Cotação USD/BRL</small><strong id="kpiRate">-</strong></div>
-      <div class="kpi"><small>Margem</small><strong id="kpiMargin">30%</strong></div>
+      <div class="kpi" id="kpiMarginBox" hidden><small>Margem</small><strong id="kpiMargin">-</strong></div>
       <div class="kpi"><small>Serviços</small><strong id="kpiCount">0</strong></div>
       <div class="kpi"><small>Fornecedor</small><strong>Sala VIP GSM</strong></div>
     </div>
@@ -674,7 +674,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
 
     <div class="card">
       <h2>Enviar Pedido</h2>
-      <div class="warn">O valor em R$ é recalculado no servidor com margem e câmbio do dia.</div>
+      <div class="warn">O valor em R$ é recalculado no servidor com o câmbio do dia.</div>
       <div class="row"><input id="orderServiceId" placeholder="Service ID" /><input id="orderPrice" placeholder="Preço R$" readonly /></div>
       <div class="row"><input id="orderServiceName" placeholder="Nome do serviço" readonly /></div>
       <div class="row"><input id="orderImei" placeholder="IMEI / Serial" /></div>
@@ -801,7 +801,10 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       currentUser = data.user;
       appConfig = data.config || {};
       document.getElementById("kpiRate").textContent = "R$ " + Number(appConfig.fx_rate || 0).toFixed(2);
-      document.getElementById("kpiMargin").textContent = (appConfig.margin_pct || 30) + "%";
+      const marginBox = document.getElementById("kpiMarginBox");
+      const isAdmin = currentUser && currentUser.role === "admin";
+      if (marginBox) marginBox.hidden = !isAdmin;
+      if (isAdmin) document.getElementById("kpiMargin").textContent = (appConfig.margin_pct || 30) + "%";
       const pixKey = String(appConfig.pix_key || "").trim();
       document.getElementById("pixMissing").hidden = pixKey !== "";
       document.getElementById("pixKeyLine").hidden = pixKey === "";
