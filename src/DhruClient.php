@@ -174,7 +174,7 @@ final class DhruClient
                     'sell_brl' => $preco['sell_brl'],
                     'price_brl' => $preco['sell_brl'],
                     'fx_rate' => $preco['fx_rate'],
-                    'margin_pct' => $marginPct,
+                    'margin_pct' => $preco['margin_pct'],
                 ];
             }
         }

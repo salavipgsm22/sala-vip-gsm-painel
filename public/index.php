@@ -504,7 +504,7 @@ if ($path === '/api/orders/place' && $method === 'POST') {
         if ($imei === '' && (!SupplierClient::usesShru() || !empty($service['input_required']) || !array_key_exists('input_required', $service))) {
             App::json(['ok' => false, 'error' => 'Informe Service ID e IMEI/Serial.'], 400);
         }
-        $price = PricingService::calcServicePricing((float) $service['cost_usd'], $margin, (float) $fx['rate']);
+        $price = PricingService::calcServicePricing((float) $service['cost_usd'], (float) ($service['margin_pct'] ?? $margin), (float) $fx['rate']);
         $account = SupplierClient::account($supplier);
         if ($account['saldo_numerico'] < $price['cost_usd']) {
             App::json(['ok' => false, 'error' => 'Saldo do fornecedor insuficiente para este serviço.'], 400);
@@ -654,7 +654,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
   <main>
     <div class="hero">
       <div class="kpi"><small>Cotação USD/BRL</small><strong id="kpiRate">-</strong></div>
-      <div class="kpi" id="kpiMarginBox" hidden><small>Margem</small><strong id="kpiMargin">-</strong></div>
+      <div class="kpi" id="kpiMarginBox" hidden><small>Margem</small><strong id="kpiMargin">50% / 35%</strong></div>
       <div class="kpi"><small>Serviços</small><strong id="kpiCount">0</strong></div>
       <div class="kpi"><small>Seu saldo</small><strong id="kpiBalance">Faça login</strong></div>
     </div>
@@ -749,9 +749,8 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     <div class="card" id="adminBox" hidden>
       <h2>Admin — Fornecedores</h2>
       <p id="supplierLine" class="muted">Carregando fornecedor...</p>
+      <p class="muted">Margem automática: abaixo de US$ 5 = 50%. A partir de US$ 5 = 35%.</p>
       <div class="row">
-        <input id="supplierMargin" type="number" min="0" step="0.1" placeholder="Margem %" />
-        <button type="button" onclick="saveMargin()">Salvar margem</button>
         <button class="sec" type="button" onclick="testDhru()">Testar conexão Ra1n</button>
       </div>
       <pre id="dhruTestOut">Aguardando teste.</pre>
@@ -876,7 +875,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       const marginBox = document.getElementById("kpiMarginBox");
       const isAdmin = currentUser && currentUser.role === "admin";
       if (marginBox) marginBox.hidden = !isAdmin;
-      if (isAdmin) document.getElementById("kpiMargin").textContent = (appConfig.margin_pct || 30) + "%";
+      if (isAdmin) document.getElementById("kpiMargin").textContent = "50% / 35%";
       const pixKey = String(appConfig.pix_key || "").trim();
       document.getElementById("pixMissing").hidden = pixKey !== "";
       document.getElementById("pixKeyLine").hidden = pixKey === "";
@@ -1052,16 +1051,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         return;
       }
       supplierId = Number(row.id);
-      line.textContent = `${row.name} · ${row.base_url} · ${row.username} · ativo ${row.active} · margem ${row.margin_pct}%`;
-      document.getElementById("supplierMargin").value = row.margin_pct;
-    }
-    async function saveMargin() {
-      const data = await api("/api/admin/suppliers", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({
-        id: supplierId,
-        margin_pct: document.getElementById("supplierMargin").value
-      })});
-      document.getElementById("dhruTestOut").textContent = JSON.stringify(data, null, 2);
-      if (data.ok) loadSuppliers();
+      line.textContent = `${row.name} · ${row.base_url} · ${row.username} · ativo ${row.active} · margem abaixo de US$ 5: 50% · a partir de US$ 5: 35%`;
     }
     async function testDhru() {
       const data = await api("/api/admin/dhru-test", { method:"POST" });

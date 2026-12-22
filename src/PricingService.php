@@ -11,8 +11,12 @@ final class PricingService
 
     public static function marginPct(): float
     {
-        $margin = (float) Env::get('PROFIT_MARGIN_PCT', '30');
-        return $margin >= 0 ? $margin : 30.0;
+        return 35.0;
+    }
+
+    public static function marginForCost(float $costUsd): float
+    {
+        return $costUsd < 5.0 ? 50.0 : 35.0;
     }
 
     public static function fallbackRate(): float
@@ -63,6 +67,7 @@ final class PricingService
 
     public static function calcServicePricing(float $costUsd, float $marginPct, float $fxRate): array
     {
+        $marginPct = self::marginForCost($costUsd);
         $sellUsd = round($costUsd * (1 + $marginPct / 100.0), 4);
         return [
             'cost_usd' => $costUsd,
@@ -70,6 +75,7 @@ final class PricingService
             'fx_rate' => $fxRate,
             'sell_brl' => round($sellUsd * $fxRate, 2),
             'cost_brl' => round($costUsd * $fxRate, 2),
+            'margin_pct' => $marginPct,
         ];
     }
 
