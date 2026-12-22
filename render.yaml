@@ -19,10 +19,16 @@ services:
       - key: PIX_RECEIVER_NAME
         sync: false
       - key: DHRU_BASE_URL
-        value: https://gsx.info
+        value: https://www.ra1nunlocker.com
       - key: DHRU_USERNAME
-        value: salavipgsm22
+        value: salavipgsm40cd702b0a
       - key: DHRU_API_KEY
+        sync: false
+      - key: SHRU_BASE_URL
+        value: https://www.ra1nunlocker.com
+      - key: SHRU_KEY_ID
+        sync: false
+      - key: SHRU_SECRET
         sync: false
       - key: ADMIN_PASS
         sync: false

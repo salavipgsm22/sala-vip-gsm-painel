@@ -9,6 +9,8 @@ SalaVipGsm\Env::load($root);
 
 $checks = [
     'DHRU_API_KEY',
+    'SHRU_KEY_ID',
+    'SHRU_SECRET',
     'PIX_KEY',
     'PIX_RECEIVER_NAME',
     'ADMIN_PASS',

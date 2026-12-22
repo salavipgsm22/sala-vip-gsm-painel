@@ -118,11 +118,18 @@ final class Database
     public static function syncDefaultSupplier(?PDO $pdo = null): ?array
     {
         $pdo ??= self::pdo();
-        $baseUrl = rtrim(Env::get('DHRU_BASE_URL', 'https://gsx.info'), '/');
-        $username = Env::get('DHRU_USERNAME', 'salavipgsm22');
-        $apiKey = Env::get('DHRU_API_KEY');
+        $shru = ShruClient::configured();
+        $baseUrl = $shru
+            ? ShruClient::baseUrl()
+            : rtrim(Env::get('DHRU_BASE_URL', 'https://www.ra1nunlocker.com'), '/');
+        if (!str_contains(strtolower($baseUrl), 'ra1nunlocker.com')) {
+            $baseUrl = 'https://www.ra1nunlocker.com';
+        }
+        $username = $shru ? Env::get('SHRU_KEY_ID') : Env::get('DHRU_USERNAME', 'salavipgsm40cd702b0a');
+        $apiKey = $shru ? Env::get('SHRU_SECRET') : Env::get('DHRU_API_KEY');
+        $supplierName = 'Ra1n Unlocker';
         if ($baseUrl === '' || $username === '' || $apiKey === '') {
-            return self::activeGsx($pdo);
+            return self::activeSupplier($pdo);
         }
 
         $margin = (float) Env::get('PROFIT_MARGIN_PCT', '30');
@@ -130,7 +137,7 @@ final class Database
             $margin = 30.0;
         }
 
-        $existing = self::gsxRow($pdo);
+        $existing = self::supplierRow($pdo);
         if ($existing) {
             $keepMargin = (float) ($existing['margin_pct'] ?? 0);
             if ($keepMargin <= 0) {
@@ -139,23 +146,27 @@ final class Database
             $stmt = $pdo->prepare(
                 'UPDATE suppliers SET name = ?, base_url = ?, username = ?, api_key = ?, margin_pct = ?, active = 1 WHERE id = ?'
             );
-            $stmt->execute(['GSX Info', $baseUrl, $username, $apiKey, $keepMargin, $existing['id']]);
+            $stmt->execute([$supplierName, $baseUrl, $username, $apiKey, $keepMargin, $existing['id']]);
         } else {
             $stmt = $pdo->prepare(
                 'INSERT INTO suppliers (name, base_url, username, api_key, margin_pct, active, created_at)
                  VALUES (?, ?, ?, ?, ?, 1, ?)'
             );
-            $stmt->execute(['GSX Info', $baseUrl, $username, $apiKey, $margin, gmdate('c')]);
+            $stmt->execute([$supplierName, $baseUrl, $username, $apiKey, $margin, gmdate('c')]);
         }
 
-        return self::activeGsx($pdo);
+        $current = self::activeSupplier($pdo);
+        if ($current) {
+            $pdo->prepare('UPDATE suppliers SET active = 0 WHERE id <> ?')->execute([(int) $current['id']]);
+        }
+        return $current;
     }
 
-    public static function activeGsx(?PDO $pdo = null): ?array
+    public static function activeSupplier(?PDO $pdo = null): ?array
     {
         $pdo ??= self::pdo();
         foreach (self::supplierRows($pdo) as $row) {
-            if ((int) ($row['active'] ?? 0) === 1 && self::isGsx($row)) {
+            if ((int) ($row['active'] ?? 0) === 1 && self::isRa1n($row)) {
                 return $row;
             }
         }
@@ -189,18 +200,20 @@ final class Database
     }
 
     /** @param array<string, mixed> $row */
-    private static function isGsx(array $row): bool
+    private static function isRa1n(array $row): bool
     {
         $url = strtolower((string) ($row['base_url'] ?? ''));
         $name = strtolower(trim((string) ($row['name'] ?? '')));
-        return str_contains($url, 'gsx.info') || $name === 'gsx info';
+        return str_contains($url, 'ra1nunlocker.com')
+            || $name === 'gsx info'
+            || $name === 'ra1n unlocker';
     }
 
     /** @return array<string, mixed>|null */
-    private static function gsxRow(PDO $pdo): ?array
+    private static function supplierRow(PDO $pdo): ?array
     {
         foreach (self::supplierRows($pdo) as $row) {
-            if (self::isGsx($row)) {
+            if (self::isRa1n($row)) {
                 return $row;
             }
         }

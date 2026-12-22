@@ -37,10 +37,12 @@ if (is_file($autoload)) {
 }
 
 use SalaVipGsm\App;
+use SalaVipGsm\CatalogOrders;
 use SalaVipGsm\Database;
 use SalaVipGsm\DhruClient;
 use SalaVipGsm\Env;
 use SalaVipGsm\PricingService;
+use SalaVipGsm\SupplierClient;
 use SalaVipGsm\WalletService;
 
 App::boot($root);
@@ -121,7 +123,7 @@ if ($path === '/api/manual-tools' && $method === 'GET') {
 
 if ($path === '/api/services' && $method === 'GET') {
     try {
-        if (Env::get('DHRU_API_KEY') === '') {
+        if (!SupplierClient::configured()) {
             $fx = PricingService::getUsdBrlRate();
             App::json([
                 'ok' => true,
@@ -138,7 +140,7 @@ if ($path === '/api/services' && $method === 'GET') {
             App::json([
                 'ok' => true,
                 'services' => [],
-                'warning' => 'Nenhum fornecedor ativo. Confira DHRU_API_KEY no Environment do Render.',
+                'warning' => App::missingDhruMessage(),
                 'fx_rate' => $fx['rate'],
                 'fx_source' => $fx['source'],
                 'margin_pct' => PricingService::marginPct(),
@@ -146,12 +148,7 @@ if ($path === '/api/services' && $method === 'GET') {
         }
         $fx = PricingService::getUsdBrlRate();
         $margin = (float) ($supplier['margin_pct'] ?? PricingService::marginPct());
-        $raw = DhruClient::call('imeiservicelist', [], $supplier);
-        $erro = DhruClient::errorMessage($raw);
-        if ($erro) {
-            App::json(['ok' => false, 'error' => $erro], 502);
-        }
-        $services = DhruClient::extractServices($raw, $margin, (float) $fx['rate']);
+        $services = CatalogOrders::tag(SupplierClient::services($supplier, $margin, (float) $fx['rate']));
         if ($services === []) {
             App::json([
                 'ok' => true,
@@ -170,6 +167,8 @@ if ($path === '/api/services' && $method === 'GET') {
                     'name' => $item['name'],
                     'group' => $item['group'],
                     'time' => $item['time'],
+                    'order_type' => $item['order_type'],
+                    'order_label' => $item['order_label'],
                     'price_brl' => $item['price_brl'],
                     'sell_brl' => $item['sell_brl'],
                 ];
@@ -183,7 +182,7 @@ if ($path === '/api/services' && $method === 'GET') {
             'margin_pct' => $margin,
         ]);
     } catch (Throwable $e) {
-        App::json(['ok' => false, 'error' => DhruClient::redact($e->getMessage() ?: 'Falha ao consultar o fornecedor.')], 502);
+        App::json(['ok' => false, 'error' => SupplierClient::redact($e->getMessage() ?: 'Falha ao consultar o fornecedor.')], 502);
     }
 }
 
@@ -258,22 +257,7 @@ if ($path === '/api/admin/dhru-test' && $method === 'POST') {
         if (!$supplier) {
             App::json(['ok' => false, 'status' => 'sem_fornecedor', 'error' => App::missingDhruMessage()], 400);
         }
-        $raw = DhruClient::call('accountinfo', [], $supplier);
-        $erro = DhruClient::errorMessage($raw);
-        if ($erro) {
-            App::json([
-                'ok' => false,
-                'status' => 'api_error',
-                'error' => $erro,
-                'supplier' => [
-                    'name' => (string) $supplier['name'],
-                    'base_url' => (string) $supplier['base_url'],
-                    'username' => (string) $supplier['username'],
-                    'active' => (int) $supplier['active'],
-                ],
-            ], 502);
-        }
-        $account = DhruClient::parseAccount($raw);
+        $account = SupplierClient::account($supplier);
         App::json([
             'ok' => true,
             'status' => 'conectado',
@@ -293,7 +277,8 @@ if ($path === '/api/admin/dhru-test' && $method === 'POST') {
         App::json([
             'ok' => false,
             'status' => 'falha',
-            'error' => DhruClient::redact($e->getMessage() ?: 'Falha ao consultar o fornecedor.'),
+            'error' => SupplierClient::redact($e->getMessage() ?: 'Falha ao consultar o fornecedor.'),
+            'server_ip' => DhruClient::outboundIp(),
         ], 502);
     }
 }
@@ -323,20 +308,20 @@ if ($path === '/api/orders/place' && $method === 'POST') {
     if (str_starts_with($serviceId, 'tool-')) {
         App::json(['ok' => false, 'error' => 'Este item é sob consulta. Fale pelo WhatsApp ' . Env::get('WHATSAPP_RENTAL', '31988122950') . '.'], 400);
     }
-    if ($serviceId === '' || $imei === '') {
-        App::json(['ok' => false, 'error' => 'Informe Service ID e IMEI/Serial.'], 400);
+    if ($serviceId === '') {
+        App::json(['ok' => false, 'error' => 'Informe o serviço.'], 400);
     }
     try {
-        if (Env::get('DHRU_API_KEY') === '') {
+        if (!SupplierClient::configured()) {
             App::json(['ok' => false, 'error' => App::missingDhruMessage()], 400);
         }
         $supplier = DhruClient::defaultSupplier();
         if (!$supplier) {
-            App::json(['ok' => false, 'error' => 'Nenhum fornecedor ativo. Confira DHRU_API_KEY no Environment do Render.'], 400);
+            App::json(['ok' => false, 'error' => App::missingDhruMessage()], 400);
         }
         $fx = PricingService::getUsdBrlRate();
         $margin = (float) ($supplier['margin_pct'] ?? PricingService::marginPct());
-        $catalog = DhruClient::extractServices(DhruClient::call('imeiservicelist', [], $supplier), $margin, (float) $fx['rate']);
+        $catalog = SupplierClient::services($supplier, $margin, (float) $fx['rate']);
         $service = null;
         foreach ($catalog as $item) {
             if ((string) $item['id'] === $serviceId) {
@@ -347,8 +332,11 @@ if ($path === '/api/orders/place' && $method === 'POST') {
         if (!$service) {
             App::json(['ok' => false, 'error' => 'Serviço não encontrado.'], 404);
         }
+        if ($imei === '' && (!SupplierClient::usesShru() || !empty($service['input_required']) || !array_key_exists('input_required', $service))) {
+            App::json(['ok' => false, 'error' => 'Informe Service ID e IMEI/Serial.'], 400);
+        }
         $price = PricingService::calcServicePricing((float) $service['cost_usd'], $margin, (float) $fx['rate']);
-        $account = DhruClient::parseAccount(DhruClient::call('accountinfo', [], $supplier));
+        $account = SupplierClient::account($supplier);
         if ($account['saldo_numerico'] < $price['cost_usd']) {
             App::json(['ok' => false, 'error' => 'Saldo do fornecedor insuficiente para este serviço.'], 400);
         }
@@ -356,16 +344,9 @@ if ($path === '/api/orders/place' && $method === 'POST') {
         if (WalletService::balance($userKey) < $price['sell_brl']) {
             App::json(['ok' => false, 'error' => 'Saldo da carteira insuficiente.'], 400);
         }
-        $raw = DhruClient::call('placeimeiorder', [
-            'parameters' => DhruClient::parametersXml(['ID' => $serviceId, 'IMEI' => $imei]),
-        ], $supplier);
-        $erro = DhruClient::errorMessage($raw);
-        if ($erro) {
-            App::json(['ok' => false, 'error' => $erro], 502);
-        }
-        $block = DhruClient::successBlock($raw);
-        $reference = trim((string) ($block['REFERENCEID'] ?? $block['referenceid'] ?? ''));
-        $resultText = DhruClient::resultText($block);
+        $placed = SupplierClient::place($supplier, $service, $imei);
+        $reference = trim((string) ($placed['reference_id'] ?? ''));
+        $resultText = (string) ($placed['result_text'] ?? '');
         WalletService::debit($userKey, (float) $price['sell_brl']);
         $stmt = Database::pdo()->prepare(
             'INSERT INTO orders (user_key, service_id, service_name, imei, reference_id, supplier_id, cost_usd, sell_usd, fx_rate, sell_brl, result_text, status)
@@ -383,17 +364,17 @@ if ($path === '/api/orders/place' && $method === 'POST') {
             $price['fx_rate'],
             $price['sell_brl'],
             $resultText,
-            'PENDING',
+            (string) ($placed['status'] ?? 'PENDING'),
         ]);
         App::json([
             'ok' => true,
             'reference_id' => $reference,
             'price_brl' => $price['sell_brl'],
             'balance_brl' => WalletService::balance($userKey),
-            'message' => (string) ($block['MESSAGE'] ?? 'Pedido enviado.'),
+            'message' => (string) ($placed['message'] ?? 'Pedido enviado.'),
         ]);
     } catch (Throwable $e) {
-        App::json(['ok' => false, 'error' => $e->getMessage() ?: 'Não foi possível enviar o pedido.'], 500);
+        App::json(['ok' => false, 'error' => SupplierClient::redact($e->getMessage() ?: 'Não foi possível enviar o pedido.')], 500);
     }
 }
 
@@ -414,18 +395,9 @@ if ($path === '/api/orders/status' && $method === 'POST') {
     }
     try {
         $supplier = DhruClient::defaultSupplier();
-        $raw = DhruClient::call('getimeiorder', [
-            'parameters' => DhruClient::parametersXml(['ID' => $reference]),
-        ], $supplier);
-        $erro = DhruClient::errorMessage($raw);
-        if ($erro) {
-            App::json(['ok' => false, 'error' => $erro], 502);
-        }
-        $block = DhruClient::successBlock($raw);
-        $code = trim((string) ($block['STATUS'] ?? ''));
-        $names = ['0' => 'Novo', '1' => 'Em processamento', '2' => 'Em processamento', '3' => 'Rejeitado', '4' => 'Concluído'];
-        $status = $names[$code] ?? ($code !== '' ? $code : 'PENDING');
-        $resultText = DhruClient::resultText($block);
+        $checked = SupplierClient::status($supplier, $reference);
+        $status = (string) ($checked['status'] ?? 'PENDING');
+        $resultText = (string) ($checked['result_text'] ?? '');
         Database::pdo()->prepare('UPDATE orders SET status = ?, result_text = ? WHERE id = ?')
             ->execute([$status, $resultText, $order['id']]);
         App::json(['ok' => true, 'reference_id' => $reference, 'status' => $status, 'result_text' => $resultText]);
@@ -481,6 +453,8 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     .modal { background:var(--card); border:1px solid var(--gold); border-radius:12px; max-width:680px; width:100%; padding:16px; }
     pre { white-space:pre-wrap; background:#0b0d12; padding:10px; border-radius:8px; max-height:280px; overflow:auto; }
     a { color:var(--gold); }
+    .order-block { margin-top:18px; }
+    .order-block h3 { color:var(--gold); font-size:1rem; margin-bottom:8px; }
   </style>
 </head>
 <body>
@@ -506,16 +480,20 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
 
     <div class="card">
       <h2>Catálogo de Serviços</h2>
-      <div id="catalogNotice" class="warn"<?= !empty($config['dhru_configured']) ? ' hidden' : '' ?>>Configure DHRU_API_KEY no Environment do Render para ativar o catálogo. O painel continua no ar.</div>
+      <div id="catalogNotice" class="warn"<?= !empty($config['dhru_configured']) ? ' hidden' : '' ?>>Configure SHRU_KEY_ID e SHRU_SECRET da Ra1n Unlocker no Environment do Render para ativar o catálogo. O painel continua no ar.</div>
       <div class="row">
         <input id="searchInput" placeholder="Buscar por ID ou nome..." oninput="renderServices()" />
+        <select id="orderFilter" onchange="renderServices()">
+          <option value="">Todas as ordens</option>
+          <option value="imei_order">Ordem IMEI</option>
+          <option value="request_order">Ordem Pedido</option>
+          <option value="remote_order">Ordem Remoto</option>
+          <option value="rental_order">Ordem Aluguel de Ferramentas</option>
+        </select>
         <select id="groupFilter" onchange="renderServices()"><option value="">Todas as categorias</option></select>
         <button class="sec" onclick="loadServices()">Sincronizar</button>
       </div>
-      <table>
-        <thead id="servicesHead"><tr><th>ID</th><th>Serviço</th><th>Prazo</th><th>Preço</th></tr></thead>
-        <tbody id="servicesBody"><tr><td colspan="4">Carregando...</td></tr></tbody>
-      </table>
+      <div id="catalogOrders"><p class="muted">Carregando...</p></div>
     </div>
 
     <div class="card">
@@ -585,7 +563,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       <div class="row">
         <input id="supplierMargin" type="number" min="0" step="0.1" placeholder="Margem %" />
         <button type="button" onclick="saveMargin()">Salvar margem</button>
-        <button class="sec" type="button" onclick="testDhru()">Testar conexão DHRU</button>
+        <button class="sec" type="button" onclick="testDhru()">Testar conexão Ra1n</button>
       </div>
       <pre id="dhruTestOut">Aguardando teste.</pre>
       <h3 style="margin-top:14px;">Recargas pendentes</h3>
@@ -671,7 +649,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       document.getElementById("pixName").textContent = appConfig.pix_receiver_name || "-";
       document.getElementById("binanceId").textContent = appConfig.binance_pay_id || "181601956";
       if (appConfig.dhru_configured === false) {
-        catalogWarning = "Configure DHRU_API_KEY no Environment do Render para ativar o catálogo. O painel continua no ar.";
+        catalogWarning = "Configure SHRU_KEY_ID e SHRU_SECRET da Ra1n Unlocker no Environment do Render para ativar o catálogo. O painel continua no ar.";
         document.getElementById("catalogNotice").hidden = false;
         document.getElementById("catalogNotice").textContent = catalogWarning;
       }
@@ -742,24 +720,33 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       renderServices();
     }
     function renderServices() {
+      const box = document.getElementById("catalogOrders");
       if (catalogWarning) {
-        document.getElementById("servicesHead").innerHTML = "<tr><th>ID</th><th>Serviço</th><th>Prazo</th><th>Preço</th></tr>";
-        document.getElementById("servicesBody").innerHTML = `<tr><td colspan="4">${esc(catalogWarning)}</td></tr>`;
+        box.innerHTML = `<p class="warn">${esc(catalogWarning)}</p>`;
         return;
       }
       const q = document.getElementById("searchInput").value.toLowerCase().trim();
       const g = document.getElementById("groupFilter").value;
+      const order = document.getElementById("orderFilter").value;
       const admin = currentUser && currentUser.role === "admin";
-      const rows = allServices.filter(s => (!g || s.group === g) && (!q || String(s.id).includes(q) || String(s.name).toLowerCase().includes(q))).slice(0, 200);
-      const head = document.getElementById("servicesHead");
-      const body = document.getElementById("servicesBody");
-      if (admin) {
-        head.innerHTML = "<tr><th>ID</th><th>Serviço</th><th>Custo USD</th><th>Margem %</th><th>Venda USD</th><th>Câmbio</th><th>Venda BRL (R$)</th></tr>";
-        body.innerHTML = rows.map(s => `<tr onclick="selectService('${esc(s.id)}')"><td>${esc(s.id)}</td><td>${esc(s.name)}</td><td>$${Number(s.cost_usd||0).toFixed(4)}</td><td>${Number(s.margin_pct||0).toFixed(1)}%</td><td>$${Number(s.price_usd||0).toFixed(4)}</td><td>${Number(s.fx_rate||0).toFixed(4)}</td><td>R$ ${Number(s.price_brl||0).toFixed(2)}</td></tr>`).join("") || '<tr><td colspan="7">Nenhum serviço.</td></tr>';
-      } else {
-        head.innerHTML = "<tr><th>ID</th><th>Serviço</th><th>Prazo</th><th>Preço</th></tr>";
-        body.innerHTML = rows.map(s => `<tr onclick="selectService('${esc(s.id)}')"><td>${esc(s.id)}</td><td>${esc(s.name)}<br><small class="muted">${esc(s.group)}</small></td><td>${esc(s.time)}</td><td>R$ ${Number(s.price_brl||0).toFixed(2)}</td></tr>`).join("") || '<tr><td colspan="4">Nenhum serviço.</td></tr>';
-      }
+      const orders = [
+        ["imei_order", "Ordem IMEI"],
+        ["request_order", "Ordem Pedido"],
+        ["remote_order", "Ordem Remoto"],
+        ["rental_order", "Ordem Aluguel de Ferramentas"]
+      ];
+      const head = admin
+        ? "<tr><th>ID</th><th>Serviço</th><th>Custo USD</th><th>Margem %</th><th>Venda USD</th><th>Câmbio</th><th>Venda BRL (R$)</th></tr>"
+        : "<tr><th>ID</th><th>Serviço</th><th>Prazo</th><th>Preço</th></tr>";
+      const cols = admin ? 7 : 4;
+      box.innerHTML = orders.filter(([key]) => !order || key === order).map(([key, label]) => {
+        const rows = allServices.filter(s => s.order_type === key && (!g || s.group === g) && (!q || String(s.id).includes(q) || String(s.name).toLowerCase().includes(q)));
+        const body = rows.map(s => admin
+          ? `<tr onclick="selectService('${esc(s.id)}')"><td>${esc(s.id)}</td><td>${esc(s.name)}<br><small class="muted">${esc(s.group)}</small></td><td>$${Number(s.cost_usd||0).toFixed(4)}</td><td>${Number(s.margin_pct||0).toFixed(1)}%</td><td>$${Number(s.price_usd||0).toFixed(4)}</td><td>${Number(s.fx_rate||0).toFixed(4)}</td><td>R$ ${Number(s.price_brl||0).toFixed(2)}</td></tr>`
+          : `<tr onclick="selectService('${esc(s.id)}')"><td>${esc(s.id)}</td><td>${esc(s.name)}<br><small class="muted">${esc(s.group)}</small></td><td>${esc(s.time)}</td><td>R$ ${Number(s.price_brl||0).toFixed(2)}</td></tr>`
+        ).join("") || `<tr><td colspan="${cols}">Nenhum serviço nesta ordem.</td></tr>`;
+        return `<section class="order-block"><h3>${esc(label)} <small class="muted">${rows.length}</small></h3><table><thead>${head}</thead><tbody>${body}</tbody></table></section>`;
+      }).join("");
     }
     function selectService(id) {
       const s = allServices.find(item => String(item.id) === String(id));

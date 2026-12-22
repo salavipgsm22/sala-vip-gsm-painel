@@ -9,15 +9,29 @@ final class DhruClient
     public static function defaultSupplier(): ?array
     {
         $pdo = Database::pdo();
-        $row = Database::activeGsx($pdo);
+        $row = Database::activeSupplier($pdo);
         if (!$row) {
             $row = Database::syncDefaultSupplier($pdo);
         }
         if ($row) {
             return $row;
         }
-        $fallback = $pdo->query('SELECT * FROM suppliers WHERE active = 1 ORDER BY id ASC LIMIT 1')->fetch();
-        return $fallback ?: null;
+        return null;
+    }
+
+    public static function outboundIp(): string
+    {
+        $ch = curl_init('https://api.ipify.org');
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 10,
+            CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
+            CURLOPT_USERAGENT => 'SalaVipGSM-Composer/1.0',
+        ]);
+        $body = curl_exec($ch);
+        curl_close($ch);
+        $ip = is_string($body) ? trim($body) : '';
+        return filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) ? $ip : '';
     }
 
     public static function redact(string $message): string
@@ -53,6 +67,7 @@ final class DhruClient
             CURLOPT_POST => true,
             CURLOPT_POSTFIELDS => http_build_query($payload),
             CURLOPT_TIMEOUT => 30,
+            CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
             CURLOPT_USERAGENT => 'SalaVipGSM-Composer/1.0',
         ]);
         $body = curl_exec($ch);

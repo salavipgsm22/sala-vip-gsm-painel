@@ -1,6 +1,6 @@
 {
   "name": "salavipgsm/sala-vip-gsm-composer",
-  "description": "Sala VIP GSM — painel DHRU Fusion com recarga PIX e Binance Pay",
+  "description": "Sala VIP GSM — painel Ra1n Unlocker com recarga PIX e Binance Pay",
   "type": "project",
   "require": {
     "php": ">=8.2",

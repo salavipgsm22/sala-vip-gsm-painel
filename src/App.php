@@ -92,7 +92,7 @@ final class App
             'pix_receiver_name' => Env::get('PIX_RECEIVER_NAME'),
             'pix_configured' => Env::get('PIX_KEY') !== '',
             'binance_pay_id' => Env::get('BINANCE_PAY_ID', '181601956'),
-            'dhru_configured' => Env::get('DHRU_API_KEY') !== '',
+            'dhru_configured' => SupplierClient::configured(),
             'fx_rate' => $fx['rate'],
             'fx_source' => $fx['source'],
             'margin_pct' => PricingService::marginPct(),
@@ -101,6 +101,6 @@ final class App
 
     public static function missingDhruMessage(): string
     {
-        return 'Configure DHRU_API_KEY no Environment do Render para ativar o catálogo. O painel continua no ar.';
+        return SupplierClient::missingMessage();
     }
 }
