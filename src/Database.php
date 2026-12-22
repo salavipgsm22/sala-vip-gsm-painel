@@ -116,6 +116,16 @@ final class Database
         self::ensureColumn($pdo, 'users', 'google_sub', 'TEXT NOT NULL DEFAULT \'\'');
         self::ensureColumn($pdo, 'users', 'verify_expires', 'TEXT NOT NULL DEFAULT \'\'');
 
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS auth_throttle (
+                ip TEXT NOT NULL,
+                action TEXT NOT NULL,
+                hits INTEGER NOT NULL DEFAULT 0,
+                window_start TEXT NOT NULL,
+                PRIMARY KEY (ip, action)
+            )'
+        );
+
         self::syncDefaultSupplier($pdo);
     }
 

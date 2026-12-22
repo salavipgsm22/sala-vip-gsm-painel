@@ -66,11 +66,22 @@ if ($path === '/api/session' && $method === 'GET') {
 
 if ($path === '/api/auth/register' && $method === 'POST') {
     $body = App::body();
+    if (trim((string) ($body['website'] ?? '')) !== '') {
+        App::json([
+            'ok' => true,
+            'pending' => true,
+            'message' => 'Conta criada. Aguarde a liberação do login.',
+        ]);
+    }
+    if (AccountGate::tooManyAttempts('register', 5, 3600)) {
+        App::json(['ok' => false, 'error' => 'Muitas tentativas de cadastro. Aguarde um pouco e tente de novo.'], 429);
+    }
+    AccountGate::hitAttempt('register', 3600);
     $name = trim((string) ($body['name'] ?? ''));
     $email = WalletService::normalize((string) ($body['email'] ?? ''));
-    $password = trim((string) ($body['password'] ?? ''));
-    if (strlen($name) < 2 || !str_contains($email, '@') || strlen($password) < 6) {
-        App::json(['ok' => false, 'error' => 'Dados inválidos.'], 400);
+    $password = (string) ($body['password'] ?? '');
+    if (strlen($name) < 2 || !filter_var($email, FILTER_VALIDATE_EMAIL) || !AccountGate::passwordOk($password)) {
+        App::json(['ok' => false, 'error' => 'Informe nome, e-mail válido e senha com pelo menos 8 caracteres, letras e números.'], 400);
     }
     $token = AccountGate::newToken();
     $expires = AccountGate::tokenExpiresAt();
@@ -94,8 +105,8 @@ if ($path === '/api/auth/register' && $method === 'POST') {
         }
     }
     WalletService::ensure($email);
-    $url = AccountGate::verifyUrl($token);
     if (AccountGate::emailConfigured()) {
+        $url = AccountGate::verifyUrl($token);
         if (!AccountGate::sendActivation($email, $name, $url)) {
             App::json(['ok' => false, 'error' => 'Conta criada, mas o e-mail de liberação não saiu. Tente de novo em instantes.'], 502);
         }
@@ -108,9 +119,9 @@ if ($path === '/api/auth/register' && $method === 'POST') {
     App::json([
         'ok' => true,
         'pending' => true,
-        'email_pending' => true,
-        'message' => 'Conta criada. Clique no link para liberar o login. Ele vale por 45 minutos e só funciona uma vez.',
-        'activation_url' => $url,
+        'confirm' => 'whatsapp',
+        'whatsapp_url' => AccountGate::whatsappConfirmUrl($name, $email),
+        'message' => 'Conta criada e bloqueada até a liberação. Envie seu e-mail no WhatsApp para o administrador aprovar o cadastro.',
     ]);
 }
 
@@ -205,6 +216,10 @@ if ($path === '/auth/google/callback' && $method === 'GET') {
 }
 
 if ($path === '/api/auth/login' && $method === 'POST') {
+    if (AccountGate::tooManyAttempts('login', 10, 900)) {
+        App::json(['ok' => false, 'error' => 'Muitas tentativas de login. Aguarde alguns minutos.'], 429);
+    }
+    AccountGate::hitAttempt('login', 900);
     $body = App::body();
     $email = WalletService::normalize((string) ($body['email'] ?? ''));
     $password = trim((string) ($body['password'] ?? ''));
@@ -223,7 +238,7 @@ if ($path === '/api/auth/login' && $method === 'POST') {
         App::json(['ok' => false, 'error' => 'Credenciais inválidas.'], 401);
     }
     if ((int) ($user['verified'] ?? 1) !== 1) {
-        App::json(['ok' => false, 'error' => 'Login ainda não liberado. Entre com Google ou clique no link de liberação.'], 403);
+        App::json(['ok' => false, 'error' => 'Login ainda não liberado. Envie seu e-mail no WhatsApp e aguarde a aprovação do administrador.'], 403);
     }
     session_regenerate_id(true);
     $_SESSION['user'] = [
@@ -329,6 +344,35 @@ if ($path === '/api/topups' && $method === 'POST') {
     } catch (Throwable $e) {
         App::json(['ok' => false, 'error' => $e->getMessage()], 400);
     }
+}
+
+if ($path === '/api/admin/pending-users' && $method === 'GET') {
+    App::requireAdmin();
+    $rows = Database::pdo()->query(
+        "SELECT id, name, email, created_at FROM users WHERE verified = 0 AND role = 'client' ORDER BY id DESC LIMIT 100"
+    )->fetchAll();
+    App::json(['ok' => true, 'users' => $rows]);
+}
+
+if ($path === '/api/admin/users/approve' && $method === 'POST') {
+    App::requireAdmin();
+    $id = (int) (App::body()['id'] ?? 0);
+    if ($id <= 0) {
+        App::json(['ok' => false, 'error' => 'Informe o cadastro.'], 400);
+    }
+    Database::pdo()->prepare('UPDATE users SET verified = 1, verify_token = \'\', verify_expires = \'\' WHERE id = ? AND verified = 0 AND role = \'client\'')
+        ->execute([$id]);
+    App::json(['ok' => true]);
+}
+
+if ($path === '/api/admin/users/reject' && $method === 'POST') {
+    App::requireAdmin();
+    $id = (int) (App::body()['id'] ?? 0);
+    if ($id <= 0) {
+        App::json(['ok' => false, 'error' => 'Informe o cadastro.'], 400);
+    }
+    Database::pdo()->prepare('DELETE FROM users WHERE id = ? AND verified = 0 AND role = \'client\'')->execute([$id]);
+    App::json(['ok' => true]);
 }
 
 if ($path === '/api/admin/topups' && $method === 'GET') {
@@ -580,6 +624,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     a { color:var(--gold); }
     .order-block { margin-top:18px; }
     .order-block h3 { color:var(--gold); font-size:1rem; margin-bottom:8px; }
+    .hp { position:absolute; left:-9999px; width:1px; height:1px; opacity:0; }
   </style>
 </head>
 <body>
@@ -589,6 +634,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       <input id="authName" placeholder="Seu nome" autocomplete="name" hidden />
       <input id="authEmail" placeholder="E-mail ou admin" autocomplete="username" />
       <input id="authPass" type="password" placeholder="Senha" autocomplete="current-password" />
+      <input id="authWebsite" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true" />
       <button type="button" id="authSubmit" onclick="submitAuth()">Entrar</button>
       <button class="sec" type="button" onclick="toggleAuth()">Criar conta</button>
       <button class="sec" type="button" id="googleCreate" onclick="startGoogleLogin()">Entrar com Google</button>
@@ -693,6 +739,11 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         <button class="sec" type="button" onclick="testDhru()">Testar conexão Ra1n</button>
       </div>
       <pre id="dhruTestOut">Aguardando teste.</pre>
+      <h3 style="margin-top:14px;">Cadastros pendentes</h3>
+      <table>
+        <thead><tr><th>#</th><th>Nome</th><th>E-mail</th><th>Quando</th><th>Ações</th></tr></thead>
+        <tbody id="pendingUsersBody"><tr><td colspan="5">Nenhum cadastro pendente.</td></tr></tbody>
+      </table>
       <h3 style="margin-top:14px;">Recargas pendentes</h3>
       <table>
         <thead><tr><th>#</th><th>Usuário</th><th>Método</th><th>R$</th><th>USD</th><th>TXID</th><th>Ações</th></tr></thead>
@@ -731,6 +782,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         <input id="authName" placeholder="Seu nome" autocomplete="name" hidden />
         <input id="authEmail" placeholder="E-mail ou admin" autocomplete="username" />
         <input id="authPass" type="password" placeholder="Senha" autocomplete="current-password" />
+        <input id="authWebsite" class="hp" tabindex="-1" autocomplete="off" aria-hidden="true" />
         <button type="button" id="authSubmit" onclick="submitAuth()">Entrar</button>
         <button class="sec" type="button" onclick="toggleAuth()">Criar conta</button>
         <button class="sec" type="button" id="googleCreate" onclick="startGoogleLogin()">Entrar com Google</button>
@@ -749,6 +801,8 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       if (google) google.hidden = false;
       if (submit) submit.textContent = authMode === "login" ? "Entrar" : "Cadastrar";
       if (label) label.textContent = authMode === "login" ? "Entrar na conta" : "Criar conta";
+      const pass = document.getElementById("authPass");
+      if (pass) pass.placeholder = authMode === "login" ? "Senha" : "Senha com letras e números";
     }
     function startGoogleLogin() {
       window.location.href = "/auth/google";
@@ -760,7 +814,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       const messages = {
         "liberado": "Login liberado. Entre com seu e-mail e senha.",
         "link-invalido": "Link de liberação inválido ou já usado.",
-        "google-indisponivel": "O login com Google está temporariamente indisponível. Entre com e-mail e senha ou use o link de liberação.",
+        "google-indisponivel": "O login com Google está temporariamente indisponível. Cadastre-se com e-mail e senha e peça a liberação no WhatsApp.",
         "google-falhou": "Não foi possível confirmar a conta Google. Tente de novo ou entre com e-mail e senha.",
         "link-expirado": "O link de liberação expirou. Crie a conta de novo ou peça um novo link."
       };
@@ -777,7 +831,8 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       const data = await api(url, { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({
         name: document.getElementById("authName").value.trim(),
         email: document.getElementById("authEmail").value.trim(),
-        password: document.getElementById("authPass").value.trim()
+        password: document.getElementById("authPass").value,
+        website: (document.getElementById("authWebsite") || {}).value || ""
       })});
       if (!data.ok) {
         err.hidden = false;
@@ -787,9 +842,9 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       if (data.pending) {
         err.hidden = false;
         err.textContent = data.message || "Conta criada. Libere o login para entrar.";
-        if (box && data.activation_url) {
+        if (box && data.whatsapp_url) {
           box.hidden = false;
-          box.innerHTML = 'O envio de e-mail ainda está sendo ativado. <a href="' + esc(data.activation_url) + '">Clique aqui para liberar o login</a>. O link vale por 45 minutos e só pode ser usado uma vez.';
+          box.innerHTML = 'Para liberar o login, <a href="' + esc(data.whatsapp_url) + '" target="_blank" rel="noopener">envie seu e-mail no WhatsApp</a>. O administrador precisa aprovar o cadastro.';
         }
         return;
       }
@@ -824,7 +879,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         bar.innerHTML = `<span class="badge">${badge}</span> <b>R$ ${Number(currentUser.balance_brl || 0).toFixed(2)}</b> ${adminLink} <button class="sec" type="button" onclick="logout()">Sair</button>`;
         document.getElementById("topupUser").value = currentUser.email;
         document.getElementById("adminBox").hidden = currentUser.role !== "admin";
-        if (currentUser.role === "admin") { loadTopups(); loadSuppliers(); }
+        if (currentUser.role === "admin") { loadTopups(); loadSuppliers(); loadPendingUsers(); }
         loadOrders();
       } else {
         renderLoggedOut();
@@ -975,6 +1030,15 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     async function testDhru() {
       const data = await api("/api/admin/dhru-test", { method:"POST" });
       document.getElementById("dhruTestOut").textContent = JSON.stringify(data, null, 2);
+    }
+    async function loadPendingUsers() {
+      const data = await api("/api/admin/pending-users");
+      const rows = data.users || [];
+      document.getElementById("pendingUsersBody").innerHTML = rows.map(u => `<tr><td>${esc(u.id)}</td><td>${esc(u.name)}</td><td>${esc(u.email)}</td><td>${esc(u.created_at || "-")}</td><td><button onclick="reviewUser(${Number(u.id)}, true)">Aprovar</button> <button class="sec" onclick="reviewUser(${Number(u.id)}, false)">Recusar</button></td></tr>`).join("") || '<tr><td colspan="5">Nenhum cadastro pendente.</td></tr>';
+    }
+    async function reviewUser(id, approve) {
+      out(await api(approve ? "/api/admin/users/approve" : "/api/admin/users/reject", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ id }) }));
+      loadPendingUsers();
     }
     async function loadTopups() {
       const data = await api("/api/admin/topups");

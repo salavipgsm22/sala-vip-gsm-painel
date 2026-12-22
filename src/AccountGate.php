@@ -37,6 +37,67 @@ final class AccountGate
         return bin2hex(random_bytes(32));
     }
 
+    public static function passwordOk(string $password): bool
+    {
+        return strlen($password) >= 8
+            && preg_match('/[A-Za-z]/', $password) === 1
+            && preg_match('/\d/', $password) === 1;
+    }
+
+    public static function clientIp(): string
+    {
+        $forwarded = trim((string) ($_SERVER['HTTP_X_FORWARDED_FOR'] ?? ''));
+        if ($forwarded !== '') {
+            $first = trim(explode(',', $forwarded)[0]);
+            if (filter_var($first, FILTER_VALIDATE_IP)) {
+                return $first;
+            }
+        }
+        $ip = trim((string) ($_SERVER['REMOTE_ADDR'] ?? ''));
+        return $ip !== '' ? $ip : 'unknown';
+    }
+
+    public static function tooManyAttempts(string $action, int $limit, int $windowSeconds): bool
+    {
+        $stmt = Database::pdo()->prepare('SELECT hits, window_start FROM auth_throttle WHERE ip = ? AND action = ?');
+        $stmt->execute([self::clientIp(), $action]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            return false;
+        }
+        $start = strtotime((string) $row['window_start']);
+        if ($start === false || (time() - $start) > $windowSeconds) {
+            return false;
+        }
+        return (int) $row['hits'] >= $limit;
+    }
+
+    public static function hitAttempt(string $action, int $windowSeconds): void
+    {
+        $ip = self::clientIp();
+        $now = gmdate('c');
+        $stmt = Database::pdo()->prepare('SELECT hits, window_start FROM auth_throttle WHERE ip = ? AND action = ?');
+        $stmt->execute([$ip, $action]);
+        $row = $stmt->fetch();
+        $start = $row ? strtotime((string) $row['window_start']) : false;
+        if (!$row || $start === false || (time() - $start) > $windowSeconds) {
+            Database::pdo()->prepare(
+                'INSERT INTO auth_throttle (ip, action, hits, window_start) VALUES (?, ?, 1, ?)
+                 ON CONFLICT(ip, action) DO UPDATE SET hits = 1, window_start = excluded.window_start'
+            )->execute([$ip, $action, $now]);
+            return;
+        }
+        Database::pdo()->prepare('UPDATE auth_throttle SET hits = hits + 1 WHERE ip = ? AND action = ?')
+            ->execute([$ip, $action]);
+    }
+
+    public static function whatsappConfirmUrl(string $name, string $email): string
+    {
+        $phone = preg_replace('/\D+/', '', Env::get('WHATSAPP_RENTAL', '31988122950')) ?: '31988122950';
+        $text = 'Olá, cadastrei a conta ' . $name . ' / ' . $email . ' no painel Sala VIP GSM. Peço a liberação do login.';
+        return 'https://wa.me/55' . $phone . '?text=' . rawurlencode($text);
+    }
+
     public static function tokenExpiresAt(): string
     {
         return gmdate('c', time() + self::TOKEN_TTL_SECONDS);
