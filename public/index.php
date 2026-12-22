@@ -291,7 +291,7 @@ if ($path === '/api/services' && $method === 'GET') {
             App::json([
                 'ok' => true,
                 'services' => [],
-                'warning' => 'Fornecedor ativo, mas a API não retornou serviços.',
+                'warning' => App::catalogUserMessage('Fornecedor ativo, mas a API não retornou serviços.'),
                 'fx_rate' => $fx['rate'],
                 'fx_source' => $fx['source'],
             ]);
@@ -322,7 +322,7 @@ if ($path === '/api/services' && $method === 'GET') {
         }
         App::json($payload);
     } catch (Throwable $e) {
-        App::json(['ok' => false, 'error' => SupplierClient::redact($e->getMessage() ?: 'Falha ao consultar o fornecedor.')], 502);
+        App::json(['ok' => false, 'error' => App::catalogUserMessage(SupplierClient::redact($e->getMessage() ?: 'Falha ao consultar o fornecedor.'))], 502);
     }
 }
 
@@ -625,6 +625,13 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     .order-block { margin-top:18px; }
     .order-block h3 { color:var(--gold); font-size:1rem; margin-bottom:8px; }
     .hp { position:absolute; left:-9999px; width:1px; height:1px; opacity:0; }
+    .topup-hero { border:2px solid var(--gold); box-shadow:0 0 0 1px rgba(212,175,55,.25); }
+    .topup-hero h2 { font-size:1.35rem; }
+    .topup-balance { font-size:1.25rem; color:var(--gold); margin:6px 0 10px; }
+    .topup-steps { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:8px; margin:10px 0 14px; }
+    .topup-steps div { background:#0f141d; border:1px solid var(--border); border-radius:10px; padding:10px; }
+    .topup-steps b { color:var(--gold); display:block; margin-bottom:4px; }
+    .saldo-btn { background:var(--gold); color:#111; font-weight:700; border:0; border-radius:8px; padding:10px 12px; text-decoration:none; }
   </style>
 </head>
 <body>
@@ -638,6 +645,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       <button type="button" id="authSubmit" onclick="submitAuth()">Entrar</button>
       <button class="sec" type="button" onclick="toggleAuth()">Criar conta</button>
       <button class="sec" type="button" id="googleCreate" onclick="startGoogleLogin()">Entrar com Google</button>
+      <a class="saldo-btn" href="#topupBox">Adicionar saldo</a>
       <p class="warn" id="loginError" hidden></p>
       <p class="muted" id="activationBox" hidden></p>
     </div>
@@ -648,12 +656,51 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       <div class="kpi"><small>Cotação USD/BRL</small><strong id="kpiRate">-</strong></div>
       <div class="kpi" id="kpiMarginBox" hidden><small>Margem</small><strong id="kpiMargin">-</strong></div>
       <div class="kpi"><small>Serviços</small><strong id="kpiCount">0</strong></div>
-      <div class="kpi"><small>Fornecedor</small><strong>Sala VIP GSM</strong></div>
+      <div class="kpi"><small>Seu saldo</small><strong id="kpiBalance">Faça login</strong></div>
+    </div>
+
+    <div class="card topup-hero" id="topupBox">
+      <h2>Adicionar saldo</h2>
+      <p class="topup-balance" id="topupBalanceLine">Entre na conta para ver seu saldo e enviar a recarga.</p>
+      <div class="topup-steps">
+        <div><b>1. Entre na conta</b>O saldo entra na carteira do e-mail logado.</div>
+        <div><b>2. Escolha o valor</b>Informe quanto quer adicionar em reais.</div>
+        <div><b>3. Pague</b>Use PIX ou Binance Pay e guarde o comprovante.</div>
+        <div><b>4. Envie o comprovante</b>O admin confere e libera o saldo na carteira.</div>
+      </div>
+      <div class="row">
+        <select id="topupMethod" onchange="renderTopupMethod()">
+          <option value="pix">PIX</option>
+          <option value="binance">Binance Pay</option>
+        </select>
+        <input id="topupAmount" type="number" min="1" step="0.01" placeholder="Valor em R$" oninput="renderTopupMethod()" />
+      </div>
+      <div id="pixPane">
+        <?php $pixKey = (string) ($config['pix_key'] ?? ''); $pixName = (string) ($config['pix_receiver_name'] ?? ''); ?>
+        <div id="pixMissing" class="warn"<?= $pixKey !== '' ? ' hidden' : '' ?>>A chave PIX ainda não está disponível. Fale no WhatsApp <?= $whatsapp ?> para adicionar saldo.</div>
+        <p id="pixKeyLine"<?= $pixKey === '' ? ' hidden' : '' ?>>Chave PIX: <b id="pixKey"><?= htmlspecialchars($pixKey, ENT_QUOTES, 'UTF-8') ?></b></p>
+        <p class="muted">Recebedor: <span id="pixName"><?= $pixName !== '' ? htmlspecialchars($pixName, ENT_QUOTES, 'UTF-8') : '-' ?></span></p>
+        <button id="copyPix" class="sec" type="button" onclick="copyText(document.getElementById('pixKey').textContent)"<?= $pixKey === '' ? ' disabled' : '' ?>>Copiar Chave PIX</button>
+        <div class="warn">Depois de pagar, informe o comprovante abaixo. Se precisar, envie também no WhatsApp <?= $whatsapp ?>.</div>
+      </div>
+      <div id="binancePane" hidden>
+        <p>Binance ID: <b id="binanceId">181601956</b></p>
+        <button class="sec" type="button" onclick="copyText(document.getElementById('binanceId').textContent)">Copiar Binance ID</button>
+        <p class="muted">Equivalente agora: <b id="usdEq">USDT 0.00</b></p>
+        <input id="binanceTxid" placeholder="Order ID / TXID do pagamento" />
+      </div>
+      <h3 style="margin-top:14px;">Informar pagamento</h3>
+      <div class="row">
+        <input id="topupUser" placeholder="Usuário / E-mail" />
+        <input id="topupTxid" placeholder="TXID / Comprovante" />
+        <button type="button" onclick="submitTopup()">Enviar recarga</button>
+      </div>
+      <p class="muted" id="topupNotice" hidden></p>
     </div>
 
     <div class="card">
       <h2>Catálogo de Serviços</h2>
-      <div id="catalogNotice" class="warn"<?= !empty($config['dhru_configured']) ? ' hidden' : '' ?>>Configure SHRU_KEY_ID e SHRU_SECRET da Ra1n Unlocker no Environment do Render para ativar o catálogo. O painel continua no ar.</div>
+      <div id="catalogNotice" class="warn"<?= !empty($config['dhru_configured']) ? ' hidden' : '' ?>>Catálogo temporariamente indisponível. Tente novamente em instantes.</div>
       <div class="row">
         <input id="searchInput" placeholder="Buscar por ID ou nome..." oninput="renderServices()" />
         <select id="orderFilter" onchange="renderServices()">
@@ -676,37 +723,6 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         <thead><tr><th>Ferramenta</th><th>Prazo</th><th>Valor</th><th>Ação</th></tr></thead>
         <tbody id="toolsBody"></tbody>
       </table>
-    </div>
-
-    <div class="card" id="topupBox">
-      <h2>Adicionar Créditos</h2>
-      <div class="row">
-        <select id="topupMethod" onchange="renderTopupMethod()">
-          <option value="pix">PIX</option>
-          <option value="binance">Binance Pay</option>
-        </select>
-        <input id="topupAmount" type="number" min="1" step="0.01" placeholder="Valor em R$" oninput="renderTopupMethod()" />
-      </div>
-      <div id="pixPane">
-        <?php $pixKey = (string) ($config['pix_key'] ?? ''); $pixName = (string) ($config['pix_receiver_name'] ?? ''); ?>
-        <div id="pixMissing" class="warn"<?= $pixKey !== '' ? ' hidden' : '' ?>>Configure PIX_KEY e PIX_RECEIVER_NAME no Environment do Render para exibir a chave. A recarga continua disponível.</div>
-        <p id="pixKeyLine"<?= $pixKey === '' ? ' hidden' : '' ?>>Chave PIX: <b id="pixKey"><?= htmlspecialchars($pixKey, ENT_QUOTES, 'UTF-8') ?></b></p>
-        <p class="muted">Recebedor: <span id="pixName"><?= $pixName !== '' ? htmlspecialchars($pixName, ENT_QUOTES, 'UTF-8') : '-' ?></span></p>
-        <button id="copyPix" class="sec" type="button" onclick="copyText(document.getElementById('pixKey').textContent)"<?= $pixKey === '' ? ' disabled' : '' ?>>Copiar Chave PIX</button>
-        <div class="warn">Depois de pagar, informe o comprovante abaixo. Se precisar, envie também no WhatsApp <?= $whatsapp ?>.</div>
-      </div>
-      <div id="binancePane" hidden>
-        <p>Binance ID: <b id="binanceId">181601956</b></p>
-        <button class="sec" type="button" onclick="copyText(document.getElementById('binanceId').textContent)">Copiar Binance ID</button>
-        <p class="muted">Equivalente agora: <b id="usdEq">USDT 0.00</b></p>
-        <input id="binanceTxid" placeholder="Order ID / TXID do pagamento" />
-      </div>
-      <h3 style="margin-top:14px;">Informar Pagamento</h3>
-      <div class="row">
-        <input id="topupUser" placeholder="Usuário / E-mail" />
-        <input id="topupTxid" placeholder="TXID / Comprovante" />
-        <button type="button" onclick="submitTopup()">Enviar recarga</button>
-      </div>
     </div>
 
     <div class="card">
@@ -786,6 +802,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         <button type="button" id="authSubmit" onclick="submitAuth()">Entrar</button>
         <button class="sec" type="button" onclick="toggleAuth()">Criar conta</button>
         <button class="sec" type="button" id="googleCreate" onclick="startGoogleLogin()">Entrar com Google</button>
+        <a class="saldo-btn" href="#topupBox">Adicionar saldo</a>
         <p class="warn" id="loginError" hidden></p>
         <p class="muted" id="activationBox" hidden></p>`;
       authMode = "login";
@@ -867,8 +884,20 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       document.getElementById("copyPix").disabled = pixKey === "";
       document.getElementById("pixName").textContent = appConfig.pix_receiver_name || "-";
       document.getElementById("binanceId").textContent = appConfig.binance_pay_id || "181601956";
+      const balanceLine = document.getElementById("topupBalanceLine");
+      const kpiBalance = document.getElementById("kpiBalance");
+      if (currentUser) {
+        const saldo = "R$ " + Number(currentUser.balance_brl || 0).toFixed(2);
+        if (kpiBalance) kpiBalance.textContent = saldo;
+        if (balanceLine) balanceLine.textContent = "Saldo atual: " + saldo + ". Depois da aprovação do admin, o valor entra nesta carteira.";
+      } else {
+        if (kpiBalance) kpiBalance.textContent = "Faça login";
+        if (balanceLine) balanceLine.textContent = "Entre na conta para ver seu saldo e enviar a recarga.";
+      }
       if (appConfig.dhru_configured === false) {
-        catalogWarning = "Configure SHRU_KEY_ID e SHRU_SECRET da Ra1n Unlocker no Environment do Render para ativar o catálogo. O painel continua no ar.";
+        catalogWarning = isAdmin
+          ? "Configure SHRU_KEY_ID e SHRU_SECRET da Ra1n Unlocker no Environment do Render para ativar o catálogo. O painel continua no ar."
+          : "Catálogo temporariamente indisponível. Tente novamente em instantes.";
         document.getElementById("catalogNotice").hidden = false;
         document.getElementById("catalogNotice").textContent = catalogWarning;
       }
@@ -876,7 +905,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       if (currentUser) {
         const badge = currentUser.role === "admin" ? "Admin" : esc(currentUser.name || currentUser.email);
         const adminLink = currentUser.role === "admin" ? `<a href="#adminBox">Fornecedores</a>` : "";
-        bar.innerHTML = `<span class="badge">${badge}</span> <b>R$ ${Number(currentUser.balance_brl || 0).toFixed(2)}</b> ${adminLink} <button class="sec" type="button" onclick="logout()">Sair</button>`;
+        bar.innerHTML = `<span class="badge">${badge}</span> <b>R$ ${Number(currentUser.balance_brl || 0).toFixed(2)}</b> <a class="saldo-btn" href="#topupBox">Adicionar saldo</a> ${adminLink} <button class="sec" type="button" onclick="logout()">Sair</button>`;
         document.getElementById("topupUser").value = currentUser.email;
         document.getElementById("adminBox").hidden = currentUser.role !== "admin";
         if (currentUser.role === "admin") { loadTopups(); loadSuppliers(); loadPendingUsers(); }
@@ -908,6 +937,13 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         amount_brl: document.getElementById("topupAmount").value,
         txid
       })});
+      const notice = document.getElementById("topupNotice");
+      if (notice) {
+        notice.hidden = false;
+        notice.textContent = data.ok
+          ? "Recarga enviada. O saldo entra depois que o admin aprovar o comprovante."
+          : (data.error || "Não foi possível enviar a recarga.");
+      }
       out(data);
     }
     async function loadServices() {

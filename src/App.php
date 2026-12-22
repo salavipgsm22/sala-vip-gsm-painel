@@ -105,6 +105,17 @@ final class App
 
     public static function missingDhruMessage(): string
     {
-        return SupplierClient::missingMessage();
+        if ((self::user()['role'] ?? '') === 'admin') {
+            return SupplierClient::missingMessage();
+        }
+        return 'Catálogo temporariamente indisponível. Tente novamente em instantes.';
+    }
+
+    public static function catalogUserMessage(string $message): string
+    {
+        if ((self::user()['role'] ?? '') === 'admin') {
+            return $message;
+        }
+        return 'Catálogo temporariamente indisponível. Tente novamente em instantes.';
     }
 }
