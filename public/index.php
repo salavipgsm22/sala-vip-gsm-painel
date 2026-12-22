@@ -36,6 +36,7 @@ if (is_file($autoload)) {
     });
 }
 
+use SalaVipGsm\AccountGate;
 use SalaVipGsm\App;
 use SalaVipGsm\CatalogOrders;
 use SalaVipGsm\Database;
@@ -72,14 +73,104 @@ if ($path === '/api/auth/register' && $method === 'POST') {
         App::json(['ok' => false, 'error' => 'Dados inválidos.'], 400);
     }
     try {
-        $stmt = Database::pdo()->prepare('INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, \'client\')');
-        $stmt->execute([$name, $email, password_hash($password, PASSWORD_DEFAULT)]);
+        $token = AccountGate::newToken();
+        $stmt = Database::pdo()->prepare(
+            'INSERT INTO users (name, email, password_hash, role, verified, verify_token) VALUES (?, ?, ?, \'client\', 0, ?)'
+        );
+        $stmt->execute([$name, $email, password_hash($password, PASSWORD_DEFAULT), $token]);
         WalletService::ensure($email);
-        $_SESSION['user'] = ['id' => (int) Database::pdo()->lastInsertId(), 'name' => $name, 'email' => $email, 'role' => 'client'];
-        App::json(['ok' => true, 'user' => $_SESSION['user']]);
+        $url = AccountGate::verifyUrl($token);
+        $sent = AccountGate::sendActivation($email, $name, $url);
+        $payload = [
+            'ok' => true,
+            'pending' => true,
+            'message' => $sent
+                ? 'Conta criada. Entre com Google ou clique no link enviado ao seu e-mail para liberar o login.'
+                : 'Conta criada. Entre com Google ou clique no link para liberar o login.',
+        ];
+        if (!$sent) {
+            $payload['activation_url'] = $url;
+        }
+        App::json($payload);
     } catch (Throwable) {
         App::json(['ok' => false, 'error' => 'E-mail já existe.'], 409);
     }
+}
+
+if ($path === '/auth/verify' && $method === 'GET') {
+    $token = trim((string) ($_GET['token'] ?? ''));
+    if ($token === '') {
+        header('Location: /?login=link-invalido');
+        exit;
+    }
+    $stmt = Database::pdo()->prepare('SELECT id FROM users WHERE verify_token = ? AND verified = 0');
+    $stmt->execute([$token]);
+    $row = $stmt->fetch();
+    if (!$row) {
+        header('Location: /?login=link-invalido');
+        exit;
+    }
+    Database::pdo()->prepare('UPDATE users SET verified = 1, verify_token = \'\' WHERE id = ?')->execute([(int) $row['id']]);
+    header('Location: /?login=liberado');
+    exit;
+}
+
+if ($path === '/auth/google' && $method === 'GET') {
+    if (trim((string) ($_GET['create'] ?? '')) !== '1') {
+        header('Location: /?login=google-somente-cadastro');
+        exit;
+    }
+    if (!AccountGate::googleConfigured()) {
+        header('Location: /?login=google-indisponivel');
+        exit;
+    }
+    $state = AccountGate::newToken();
+    $_SESSION['google_state'] = $state;
+    $_SESSION['google_create'] = 1;
+    header('Location: ' . AccountGate::googleStartUrl($state));
+    exit;
+}
+
+if ($path === '/auth/google/callback' && $method === 'GET') {
+    $state = trim((string) ($_GET['state'] ?? ''));
+    $code = trim((string) ($_GET['code'] ?? ''));
+    $expected = (string) ($_SESSION['google_state'] ?? '');
+    $creating = (int) ($_SESSION['google_create'] ?? 0) === 1;
+    unset($_SESSION['google_state'], $_SESSION['google_create']);
+    if (!$creating || $code === '' || $expected === '' || !hash_equals($expected, $state)) {
+        header('Location: /?login=google-falhou');
+        exit;
+    }
+    $profile = AccountGate::googleProfile($code);
+    if (!$profile) {
+        header('Location: /?login=google-falhou');
+        exit;
+    }
+    $stmt = Database::pdo()->prepare('SELECT * FROM users WHERE email = ?');
+    $stmt->execute([$profile['email']]);
+    $user = $stmt->fetch();
+    if ($user && (int) ($user['verified'] ?? 1) === 1) {
+        header('Location: /?login=conta-ja-existe');
+        exit;
+    }
+    if ($user) {
+        Database::pdo()->prepare('UPDATE users SET verified = 1, verify_token = \'\', google_sub = ?, name = ? WHERE id = ?')
+            ->execute([$profile['sub'], $profile['name'], (int) $user['id']]);
+        $userId = (int) $user['id'];
+        $name = $profile['name'];
+    } else {
+        $stmt = Database::pdo()->prepare(
+            'INSERT INTO users (name, email, password_hash, role, verified, verify_token, google_sub) VALUES (?, ?, ?, \'client\', 1, \'\', ?)'
+        );
+        $stmt->execute([$profile['name'], $profile['email'], password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT), $profile['sub']]);
+        $userId = (int) Database::pdo()->lastInsertId();
+        $name = $profile['name'];
+    }
+    WalletService::ensure($profile['email']);
+    session_regenerate_id(true);
+    $_SESSION['user'] = ['id' => $userId, 'name' => $name, 'email' => $profile['email'], 'role' => 'client'];
+    header('Location: /?login=google-ok');
+    exit;
 }
 
 if ($path === '/api/auth/login' && $method === 'POST') {
@@ -99,6 +190,9 @@ if ($path === '/api/auth/login' && $method === 'POST') {
     $user = $stmt->fetch();
     if (!$user || !password_verify($password, (string) $user['password_hash'])) {
         App::json(['ok' => false, 'error' => 'Credenciais inválidas.'], 401);
+    }
+    if ((int) ($user['verified'] ?? 1) !== 1) {
+        App::json(['ok' => false, 'error' => 'Login ainda não liberado. Entre com Google na criação da conta ou clique no link de liberação.'], 403);
     }
     session_regenerate_id(true);
     $_SESSION['user'] = [
@@ -466,7 +560,9 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       <input id="authPass" type="password" placeholder="Senha" autocomplete="current-password" />
       <button type="button" id="authSubmit" onclick="submitAuth()">Entrar</button>
       <button class="sec" type="button" onclick="toggleAuth()">Criar conta</button>
+      <button class="sec" type="button" id="googleCreate" onclick="startGoogleCreate()" hidden>Entrar com Google</button>
       <p class="warn" id="loginError" hidden></p>
+      <p class="muted" id="activationBox" hidden></p>
     </div>
     <div class="brand"><img src="/assets/logo.jpg" alt="Sala VIP GSM" /><b>Sala VIP GSM</b></div>
   </header>
@@ -606,21 +702,49 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         <input id="authPass" type="password" placeholder="Senha" autocomplete="current-password" />
         <button type="button" id="authSubmit" onclick="submitAuth()">Entrar</button>
         <button class="sec" type="button" onclick="toggleAuth()">Criar conta</button>
-        <p class="warn" id="loginError" hidden></p>`;
+        <button class="sec" type="button" id="googleCreate" onclick="startGoogleCreate()" hidden>Entrar com Google</button>
+        <p class="warn" id="loginError" hidden></p>
+        <p class="muted" id="activationBox" hidden></p>`;
       authMode = "login";
+      showLoginNotice();
     }
     function toggleAuth() {
       authMode = authMode === "login" ? "register" : "login";
       const name = document.getElementById("authName");
       const submit = document.getElementById("authSubmit");
+      const google = document.getElementById("googleCreate");
       const label = document.querySelector("#authBar .login-label");
       if (name) name.hidden = authMode === "login";
+      if (google) google.hidden = authMode !== "register";
       if (submit) submit.textContent = authMode === "login" ? "Entrar" : "Cadastrar";
       if (label) label.textContent = authMode === "login" ? "Entrar na conta" : "Criar conta";
     }
+    function startGoogleCreate() {
+      if (authMode !== "register") return;
+      window.location.href = "/auth/google?create=1";
+    }
+    function showLoginNotice() {
+      const err = document.getElementById("loginError");
+      if (!err) return;
+      const code = new URLSearchParams(location.search).get("login") || "";
+      const messages = {
+        "liberado": "Login liberado. Entre com seu e-mail e senha.",
+        "link-invalido": "Link de liberação inválido ou já usado.",
+        "google-somente-cadastro": "O Google vale só na primeira criação da conta.",
+        "google-indisponivel": "O login com Google ainda não está configurado. Use o link de liberação.",
+        "google-falhou": "Não foi possível confirmar a conta Google.",
+        "conta-ja-existe": "Esta conta já existe. Entre com e-mail e senha.",
+        "google-ok": "Conta criada com Google."
+      };
+      if (!messages[code]) return;
+      err.hidden = false;
+      err.textContent = messages[code];
+    }
     async function submitAuth() {
       const err = document.getElementById("loginError");
+      const box = document.getElementById("activationBox");
       err.hidden = true;
+      if (box) box.hidden = true;
       const url = authMode === "login" ? "/api/auth/login" : "/api/auth/register";
       const data = await api(url, { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({
         name: document.getElementById("authName").value.trim(),
@@ -630,6 +754,15 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       if (!data.ok) {
         err.hidden = false;
         err.textContent = data.error || "Não foi possível entrar.";
+        return;
+      }
+      if (data.pending) {
+        err.hidden = false;
+        err.textContent = data.message || "Conta criada. Libere o login para entrar.";
+        if (box && data.activation_url) {
+          box.hidden = false;
+          box.innerHTML = 'Link de liberação: <a href="' + esc(data.activation_url) + '">clique aqui para liberar o login</a>';
+        }
         return;
       }
       await loadSession();
@@ -668,6 +801,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       }
       renderTopupMethod();
       renderServices();
+      if (!currentUser) showLoginNotice();
     }
     function renderTopupMethod() {
       const method = document.getElementById("topupMethod").value;

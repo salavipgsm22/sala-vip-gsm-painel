@@ -111,6 +111,9 @@ final class Database
         self::ensureColumn($pdo, 'wallet_topups', 'amount_usd', 'REAL DEFAULT 0.0');
         self::ensureColumn($pdo, 'wallet_topups', 'txid', 'TEXT DEFAULT \'\'');
         self::ensureColumn($pdo, 'wallet_topups', 'reviewed_at', 'TEXT DEFAULT \'\'');
+        self::ensureColumn($pdo, 'users', 'verified', 'INTEGER NOT NULL DEFAULT 1');
+        self::ensureColumn($pdo, 'users', 'verify_token', 'TEXT NOT NULL DEFAULT \'\'');
+        self::ensureColumn($pdo, 'users', 'google_sub', 'TEXT NOT NULL DEFAULT \'\'');
 
         self::syncDefaultSupplier($pdo);
     }

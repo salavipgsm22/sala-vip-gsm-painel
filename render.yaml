@@ -32,3 +32,9 @@ services:
         sync: false
       - key: ADMIN_PASS
         sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: MAIL_FROM
+        sync: false

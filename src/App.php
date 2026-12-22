@@ -96,6 +96,7 @@ final class App
             'fx_rate' => $fx['rate'],
             'fx_source' => $fx['source'],
             'margin_pct' => PricingService::marginPct(),
+            'google_ready' => AccountGate::googleConfigured(),
         ];
     }
 
