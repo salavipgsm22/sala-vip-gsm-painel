@@ -306,6 +306,11 @@ if ($path === '/api/services' && $method === 'GET') {
                     'time' => $item['time'],
                     'order_type' => $item['order_type'],
                     'order_label' => $item['order_label'],
+                    'fulfillment' => $item['fulfillment'] ?? 'imei',
+                    'input_kind' => $item['input_kind'] ?? 'imei',
+                    'input_label' => $item['input_label'] ?? 'IMEI / Serial',
+                    'action_label' => $item['action_label'] ?? 'Enviar Pedido',
+                    'needs_input' => (bool) ($item['needs_input'] ?? true),
                     'price_brl' => $item['price_brl'],
                     'sell_brl' => $item['sell_brl'],
                 ];
@@ -473,6 +478,7 @@ if ($path === '/api/orders/place' && $method === 'POST') {
     $user = App::requireUser();
     $body = App::body();
     $serviceId = trim((string) ($body['service_id'] ?? ''));
+    $email = strtolower(trim((string) ($body['email'] ?? '')));
     $imei = preg_replace('/\s+/', '', (string) ($body['imei'] ?? '')) ?? '';
     if (str_starts_with($serviceId, 'tool-')) {
         App::json(['ok' => false, 'error' => 'Este item é sob consulta. Fale pelo WhatsApp ' . Env::get('WHATSAPP_RENTAL', '31988122950') . '.'], 400);
@@ -490,7 +496,7 @@ if ($path === '/api/orders/place' && $method === 'POST') {
         }
         $fx = PricingService::getUsdBrlRate();
         $margin = (float) ($supplier['margin_pct'] ?? PricingService::marginPct());
-        $catalog = SupplierClient::services($supplier, $margin, (float) $fx['rate']);
+        $catalog = CatalogOrders::tag(SupplierClient::services($supplier, $margin, (float) $fx['rate']));
         $service = null;
         foreach ($catalog as $item) {
             if ((string) $item['id'] === $serviceId) {
@@ -501,7 +507,19 @@ if ($path === '/api/orders/place' && $method === 'POST') {
         if (!$service) {
             App::json(['ok' => false, 'error' => 'Serviço não encontrado.'], 404);
         }
-        if ($imei === '' && (!SupplierClient::usesShru() || !empty($service['input_required']) || !array_key_exists('input_required', $service))) {
+        $fulfillment = CatalogOrders::fulfillment($service);
+        $extra = [];
+        if ($fulfillment['input'] === 'email') {
+            $imei = $email !== '' ? $email : strtolower(trim((string) ($body['imei'] ?? '')));
+            if (!filter_var($imei, FILTER_VALIDATE_EMAIL)) {
+                App::json(['ok' => false, 'error' => 'Informe o e-mail cadastrado na ferramenta.'], 400);
+            }
+            $extra = ['Email' => $imei, 'EMAIL' => $imei, 'Username' => $imei, 'USERNAME' => $imei];
+        } elseif ($fulfillment['input'] === 'none') {
+            if ($imei === '') {
+                $imei = (string) $user['email'];
+            }
+        } elseif ($imei === '' && (!SupplierClient::usesShru() || !empty($service['input_required']) || !array_key_exists('input_required', $service))) {
             App::json(['ok' => false, 'error' => 'Informe Service ID e IMEI/Serial.'], 400);
         }
         $price = PricingService::calcServicePricing((float) $service['cost_usd'], (float) ($service['margin_pct'] ?? $margin), (float) $fx['rate']);
@@ -513,7 +531,7 @@ if ($path === '/api/orders/place' && $method === 'POST') {
         if (WalletService::balance($userKey) < $price['sell_brl']) {
             App::json(['ok' => false, 'error' => 'Saldo da carteira insuficiente.'], 400);
         }
-        $placed = SupplierClient::place($supplier, $service, $imei);
+        $placed = SupplierClient::place($supplier, $service, $imei, $extra);
         $reference = trim((string) ($placed['reference_id'] ?? ''));
         $resultText = (string) ($placed['result_text'] ?? '');
         WalletService::debit($userKey, (float) $price['sell_brl']);
@@ -624,6 +642,11 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     a { color:var(--gold); }
     .order-block { margin-top:18px; }
     .order-block h3 { color:var(--gold); font-size:1rem; margin-bottom:8px; }
+    .search-options { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:10px; margin:12px 0 4px; }
+    .search-option { background:#0f141d; border:1px solid var(--border); border-radius:10px; padding:12px; }
+    .search-option strong { display:block; margin-bottom:6px; }
+    .search-option .price { color:var(--gold); font-weight:700; margin:6px 0 10px; }
+    .search-option button { width:100%; }
     .hp { position:absolute; left:-9999px; width:1px; height:1px; opacity:0; }
     .topup-hero { border:2px solid var(--gold); box-shadow:0 0 0 1px rgba(212,175,55,.25); }
     .topup-hero h2 { font-size:1.35rem; }
@@ -702,7 +725,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       <h2>Catálogo de Serviços</h2>
       <div id="catalogNotice" class="warn"<?= !empty($config['dhru_configured']) ? ' hidden' : '' ?>>Catálogo temporariamente indisponível. Tente novamente em instantes.</div>
       <div class="row">
-        <input id="searchInput" placeholder="Buscar por ID ou nome..." oninput="renderServices()" />
+        <input id="searchInput" placeholder="Buscar ferramenta, ID ou nome... Ex: tsm" oninput="renderServices()" />
         <select id="orderFilter" onchange="renderServices()">
           <option value="">Todas as ordens</option>
           <option value="imei_order">Ordem IMEI</option>
@@ -713,12 +736,13 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         <select id="groupFilter" onchange="renderServices()"><option value="">Todas as categorias</option></select>
         <button class="sec" onclick="loadServices()">Sincronizar</button>
       </div>
+      <div id="searchOptions"></div>
       <div id="catalogOrders"><p class="muted">Carregando...</p></div>
     </div>
 
     <div class="card">
-      <h2>Ferramentas / Aluguel (Atendimento WhatsApp)</h2>
-      <div class="warn">Serviços de ativação, créditos e aluguel são confirmados diretamente via WhatsApp (<?= $whatsapp ?>), sem consumir saldo da carteira.</div>
+      <h2>Ferramentas / Aluguel</h2>
+      <div class="warn">Busque a ferramenta no catálogo, por exemplo TSM, AMT, Alien ou UnlockTool. Aluguel usa o botão Alugar ativação. Ativação de 1 ano, 6 meses ou 3 meses pede o e-mail cadastrado. Se precisar de ajuda, fale no WhatsApp <?= $whatsapp ?>.</div>
       <table>
         <thead><tr><th>Ferramenta</th><th>Prazo</th><th>Valor</th><th>Ação</th></tr></thead>
         <tbody id="toolsBody"></tbody>
@@ -728,7 +752,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     <div class="card">
       <h2>Meus Pedidos</h2>
       <table>
-        <thead><tr><th>#</th><th>Serviço</th><th>IMEI</th><th>Ref ID</th><th>Status</th><th>Resultado</th></tr></thead>
+        <thead><tr><th>#</th><th>Serviço</th><th>IMEI / E-mail</th><th>Ref ID</th><th>Status</th><th>Resultado</th></tr></thead>
         <tbody id="ordersBody"><tr><td colspan="6">Faça login para ver pedidos.</td></tr></tbody>
       </table>
     </div>
@@ -739,8 +763,9 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       <div class="warn">O valor em R$ é recalculado no servidor com o câmbio do dia.</div>
       <div class="row"><input id="orderServiceId" placeholder="Service ID" /><input id="orderPrice" placeholder="Preço R$" readonly /></div>
       <div class="row"><input id="orderServiceName" placeholder="Nome do serviço" readonly /></div>
-      <div class="row"><input id="orderImei" placeholder="IMEI / Serial" /></div>
-      <button onclick="placeOrder()">Enviar Pedido</button>
+      <div class="row" id="orderInputRow"><input id="orderImei" placeholder="IMEI / Serial" /></div>
+      <p class="muted" id="orderHint">Escolha um serviço no catálogo. Ativações pedem o e-mail cadastrado; aluguel usa o botão Alugar ativação.</p>
+      <button id="orderSubmitBtn" onclick="placeOrder()">Enviar Pedido</button>
       <h3 style="margin-top:14px;">Consultar Status</h3>
       <div class="row"><input id="refInput" placeholder="REFERENCEID" /><button class="sec" onclick="checkStatus()">Consultar</button></div>
       <pre id="apiOutput">Pronto.</pre>
@@ -974,16 +999,66 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       document.getElementById("groupFilter").innerHTML = '<option value="">Todas as categorias</option>' + groups.map(g => `<option>${esc(g)}</option>`).join("");
       renderServices();
     }
+    function compactText(value) {
+      return String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+    }
+    function serviceMatches(service, query) {
+      if (!query) return true;
+      const hay = `${service.id || ""} ${service.name || ""} ${service.group || ""}`.toLowerCase();
+      const aliases = {
+        amt: ["amt", "android multi", "android multitool"],
+        unlocktool: ["unlocktool", "unlock tool"]
+      };
+      const terms = aliases[compactText(query)] || [query];
+      const termHit = terms.some(term => {
+        if (String(service.id || "") === term) return true;
+        if (term.length <= 3) return new RegExp("(^|[^a-z0-9])" + term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "([^a-z0-9]|$)").test(hay);
+        return hay.includes(term);
+      });
+      if (termHit) return true;
+      const compactQuery = compactText(query);
+      return compactQuery.length >= 6 && compactText(hay).includes(compactQuery);
+    }
+    function optionRank(service) {
+      const kind = service.fulfillment || "imei";
+      if (kind === "rental") return 0;
+      if (kind === "activation") return 1;
+      if (kind === "credits") return 2;
+      return 3;
+    }
+    function renderSearchOptions(query, group) {
+      const box = document.getElementById("searchOptions");
+      if (!box) return;
+      if (!query) {
+        box.innerHTML = "";
+        return;
+      }
+      const rows = allServices
+        .filter(s => (!group || s.group === group) && serviceMatches(s, query) && ["rental", "activation", "credits"].includes(s.fulfillment || ""))
+        .sort((a, b) => optionRank(a) - optionRank(b) || String(a.name).localeCompare(String(b.name), "pt-BR"));
+      if (!rows.length) {
+        box.innerHTML = `<p class="muted">Nenhuma opção de aluguel ou ativação para esta busca.</p>`;
+        return;
+      }
+      box.innerHTML = `<section class="order-block"><h3>Opções encontradas <small class="muted">${rows.length}</small></h3><div class="search-options">${rows.map(s => {
+        const action = s.action_label || (s.fulfillment === "rental" ? "Alugar ativação" : "Escolher");
+        const click = s.fulfillment === "rental" ? `rentService('${esc(s.id)}')` : `selectService('${esc(s.id)}')`;
+        return `<article class="search-option"><strong>${esc(s.name)}</strong><small class="muted">${esc(s.group)}</small><div class="price">R$ ${Number(s.price_brl||0).toFixed(2)}</div><button type="button" onclick="${click}">${esc(action)}</button></article>`;
+      }).join("")}</div></section>`;
+    }
     function renderServices() {
       const box = document.getElementById("catalogOrders");
       if (catalogWarning) {
         box.innerHTML = `<p class="warn">${esc(catalogWarning)}</p>`;
+        const options = document.getElementById("searchOptions");
+        if (options) options.innerHTML = "";
         return;
       }
       const q = document.getElementById("searchInput").value.toLowerCase().trim();
       const g = document.getElementById("groupFilter").value;
       const order = document.getElementById("orderFilter").value;
       const admin = currentUser && currentUser.role === "admin";
+      renderSearchOptions(q, g);
       const orders = [
         ["imei_order", "Ordem IMEI"],
         ["request_order", "Ordem Pedido"],
@@ -995,7 +1070,7 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         : "<tr><th>ID</th><th>Serviço</th><th>Prazo</th><th>Preço</th></tr>";
       const cols = admin ? 7 : 4;
       box.innerHTML = orders.filter(([key]) => !order || key === order).map(([key, label]) => {
-        const rows = allServices.filter(s => s.order_type === key && (!g || s.group === g) && (!q || String(s.id).includes(q) || String(s.name).toLowerCase().includes(q)));
+        const rows = allServices.filter(s => s.order_type === key && (!g || s.group === g) && serviceMatches(s, q));
         const body = rows.map(s => admin
           ? `<tr onclick="selectService('${esc(s.id)}')"><td>${esc(s.id)}</td><td>${esc(s.name)}<br><small class="muted">${esc(s.group)}</small></td><td>$${Number(s.cost_usd||0).toFixed(4)}</td><td>${Number(s.margin_pct||0).toFixed(1)}%</td><td>$${Number(s.price_usd||0).toFixed(4)}</td><td>${Number(s.fx_rate||0).toFixed(4)}</td><td>R$ ${Number(s.price_brl||0).toFixed(2)}</td></tr>`
           : `<tr onclick="selectService('${esc(s.id)}')"><td>${esc(s.id)}</td><td>${esc(s.name)}<br><small class="muted">${esc(s.group)}</small></td><td>${esc(s.time)}</td><td>R$ ${Number(s.price_brl||0).toFixed(2)}</td></tr>`
@@ -1003,12 +1078,48 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         return `<section class="order-block"><h3>${esc(label)} <small class="muted">${rows.length}</small></h3><table><thead>${head}</thead><tbody>${body}</tbody></table></section>`;
       }).join("");
     }
+    function applyOrderForm(service) {
+      const input = document.getElementById("orderImei");
+      const row = document.getElementById("orderInputRow");
+      const hint = document.getElementById("orderHint");
+      const button = document.getElementById("orderSubmitBtn");
+      const kind = (service && service.fulfillment) || "imei";
+      if (kind === "rental") {
+        row.hidden = true;
+        input.value = "";
+        input.placeholder = "";
+        hint.textContent = "Aluguel: clique em Alugar ativação. O login temporário chega no resultado do pedido.";
+        button.textContent = "Alugar ativação";
+        return;
+      }
+      row.hidden = false;
+      if (kind === "activation" || kind === "credits") {
+        input.placeholder = "E-mail cadastrado";
+        input.value = (currentUser && currentUser.email && currentUser.email !== "admin") ? currentUser.email : "";
+        hint.textContent = "Informe o e-mail cadastrado na ferramenta para concluir a ativação.";
+        button.textContent = service.action_label || "Enviar ativação";
+        input.focus();
+        return;
+      }
+      input.placeholder = "IMEI / Serial";
+      hint.textContent = "Informe o IMEI ou serial para enviar o pedido.";
+      button.textContent = "Enviar Pedido";
+    }
     function selectService(id) {
       const s = allServices.find(item => String(item.id) === String(id));
       if (!s) return;
       document.getElementById("orderServiceId").value = s.id;
       document.getElementById("orderPrice").value = "R$ " + Number(s.price_brl || 0).toFixed(2);
       document.getElementById("orderServiceName").value = s.name;
+      applyOrderForm(s);
+      document.getElementById("orderServiceId").scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    function rentService(id) {
+      const s = allServices.find(item => String(item.id) === String(id));
+      if (!s) return;
+      if (!confirm(`Alugar ${s.name} por R$ ${Number(s.price_brl || 0).toFixed(2)}?`)) return;
+      selectService(id);
+      placeOrder();
     }
     async function loadTools() {
       const data = await api("/api/manual-tools");
@@ -1031,10 +1142,14 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       loadOrders();
     }
     async function placeOrder() {
-      out(await api("/api/orders/place", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({
-        service_id: document.getElementById("orderServiceId").value.trim(),
-        imei: document.getElementById("orderImei").value.trim()
-      })}));
+      const serviceId = document.getElementById("orderServiceId").value.trim();
+      const service = allServices.find(item => String(item.id) === String(serviceId));
+      const value = document.getElementById("orderImei").value.trim();
+      const payload = { service_id: serviceId, imei: value };
+      if (service && (service.fulfillment === "activation" || service.fulfillment === "credits" || service.input_kind === "email")) {
+        payload.email = value;
+      }
+      out(await api("/api/orders/place", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify(payload)}));
       loadSession();
     }
     async function checkStatus() {

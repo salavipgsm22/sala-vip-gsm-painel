@@ -48,6 +48,75 @@ final class CatalogOrders
     }
 
     /**
+     * @param array<string, mixed> $service
+     * @return array{kind:string,input:string,input_label:string,action_label:string,needs_input:bool}
+     */
+    public static function fulfillment(array $service): array
+    {
+        $name = strtolower((string) ($service['name'] ?? ''));
+        $group = strtolower((string) ($service['group'] ?? ''));
+        $text = trim($name . ' ' . $group);
+        $custom = is_array($service['custom_fields'] ?? null) ? $service['custom_fields'] : [];
+        $emailField = self::customHas($custom, ['email', 'e-mail', 'mail']);
+        $userField = self::customHas($custom, ['username', 'user', 'usuario', 'usuário', 'login']);
+
+        $isCheck = (bool) preg_match('/\b(check|gsx|warranty|sold by|case history)\b/iu', $text);
+        $isRental = !$isCheck && (bool) preg_match('/\b(rent|rental|aluguel)\b/iu', $name . ' ' . $group);
+        $isCredits = !$isRental && (bool) preg_match('/\b(credits?|cr[eé]ditos?)\b/iu', $name);
+        $isActivation = !$isCheck && !$isRental && !$isCredits && (
+            $emailField
+            || (bool) preg_match('/(activation|ativa[cç][aã]o|license|licen[cç]a|\bplan\b|\b\d+\s*(year|years|month|months|ano|anos)|1year|3months|6months|12\s*months)/iu', $name)
+        );
+
+        if ($isRental) {
+            return [
+                'kind' => 'rental',
+                'input' => 'none',
+                'input_label' => '',
+                'action_label' => 'Alugar ativação',
+                'needs_input' => false,
+            ];
+        }
+        if ($isActivation || $isCredits || $emailField || $userField) {
+            return [
+                'kind' => $isCredits ? 'credits' : 'activation',
+                'input' => 'email',
+                'input_label' => 'E-mail cadastrado',
+                'action_label' => $isCredits ? 'Enviar créditos' : 'Enviar ativação',
+                'needs_input' => true,
+            ];
+        }
+
+        return [
+            'kind' => 'imei',
+            'input' => 'imei',
+            'input_label' => 'IMEI / Serial',
+            'action_label' => 'Enviar Pedido',
+            'needs_input' => true,
+        ];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $fields
+     * @param list<string> $needles
+     */
+    public static function customHas(array $fields, array $needles): bool
+    {
+        foreach ($fields as $field) {
+            if (!is_array($field)) {
+                continue;
+            }
+            $name = strtolower(trim((string) ($field['fieldname'] ?? $field['name'] ?? '')));
+            foreach ($needles as $needle) {
+                if ($name !== '' && str_contains($name, $needle)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
      * @param list<array<string, mixed>> $services
      * @return list<array<string, mixed>>
      */
@@ -58,6 +127,12 @@ final class CatalogOrders
             $order = self::classify($service);
             $service['order_type'] = $order;
             $service['order_label'] = self::ORDER_LABELS[$order];
+            $fulfillment = self::fulfillment($service);
+            $service['fulfillment'] = $fulfillment['kind'];
+            $service['input_kind'] = $fulfillment['input'];
+            $service['input_label'] = $fulfillment['input_label'];
+            $service['action_label'] = $fulfillment['action_label'];
+            $service['needs_input'] = $fulfillment['needs_input'];
         }
         unset($service);
 

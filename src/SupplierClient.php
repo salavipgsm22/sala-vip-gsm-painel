@@ -48,7 +48,38 @@ final class SupplierClient
         if ($erro) {
             throw new \RuntimeException($erro);
         }
-        return DhruClient::extractServices($raw, $margin, $fxRate);
+        $services = DhruClient::extractServices($raw, $margin, $fxRate);
+        try {
+            $serverRaw = DhruClient::call('serverservicelist', [], $supplier);
+            if (!DhruClient::errorMessage($serverRaw)) {
+                $services = self::mergeServices($services, DhruClient::extractServices($serverRaw, $margin, $fxRate));
+            }
+        } catch (\Throwable) {
+            // A lista IMEI da Ra1n já inclui as ativações; a lista de servidor é complementar.
+        }
+        return $services;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $base
+     * @param list<array<string, mixed>> $extra
+     * @return list<array<string, mixed>>
+     */
+    private static function mergeServices(array $base, array $extra): array
+    {
+        $seen = [];
+        foreach ($base as $item) {
+            $seen[(string) ($item['id'] ?? '')] = true;
+        }
+        foreach ($extra as $item) {
+            $id = (string) ($item['id'] ?? '');
+            if ($id === '' || isset($seen[$id])) {
+                continue;
+            }
+            $base[] = $item;
+            $seen[$id] = true;
+        }
+        return $base;
     }
 
     public static function account(array $supplier): array
@@ -70,8 +101,11 @@ final class SupplierClient
         return DhruClient::parseAccount($raw);
     }
 
-    /** @param array<string, mixed> $service */
-    public static function place(array $supplier, array $service, string $input): array
+    /**
+     * @param array<string, mixed> $service
+     * @param array<string, string> $extra
+     */
+    public static function place(array $supplier, array $service, string $input, array $extra = []): array
     {
         if (self::usesShru()) {
             if (!empty($service['needs_fields'])) {
@@ -102,8 +136,33 @@ final class SupplierClient
             ];
         }
 
+        $params = ['ID' => (string) $service['id'], 'IMEI' => $input];
+        $custom = [];
+        foreach (is_array($service['custom_fields'] ?? null) ? $service['custom_fields'] : [] as $field) {
+            if (!is_array($field)) {
+                continue;
+            }
+            $name = trim((string) ($field['fieldname'] ?? ''));
+            if ($name === '') {
+                continue;
+            }
+            $value = $extra[$name] ?? $input;
+            if ($value !== '') {
+                $custom[$name] = $value;
+                $params[$name] = $value;
+            }
+        }
+        foreach ($extra as $name => $value) {
+            if ($value !== '' && !isset($custom[$name])) {
+                $custom[$name] = $value;
+                $params[$name] = $value;
+            }
+        }
+        if ($custom !== []) {
+            $params['CUSTOMFIELD'] = base64_encode((string) json_encode($custom, JSON_UNESCAPED_UNICODE));
+        }
         $raw = DhruClient::call('placeimeiorder', [
-            'parameters' => DhruClient::parametersXml(['ID' => (string) $service['id'], 'IMEI' => $input]),
+            'parameters' => DhruClient::parametersXml($params),
         ], $supplier);
         $erro = DhruClient::errorMessage($raw);
         if ($erro) {

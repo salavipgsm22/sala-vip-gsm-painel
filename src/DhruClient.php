@@ -168,6 +168,8 @@ final class DhruClient
                     'name' => (string) ($srv['SERVICENAME'] ?? ''),
                     'group' => (string) ($srv['GROUPNAME'] ?? $grupo),
                     'time' => (string) ($srv['TIME'] ?? '-'),
+                    'service_type' => (string) ($srv['SERVICETYPE'] ?? $valor['GROUPTYPE'] ?? ''),
+                    'custom_fields' => self::customFields($srv),
                     'cost_usd' => $preco['cost_usd'],
                     'sell_usd' => $preco['sell_usd'],
                     'price_usd' => $preco['sell_usd'],
@@ -192,6 +194,35 @@ final class DhruClient
             }
         }
         return implode("\n", $partes);
+    }
+
+    /**
+     * @param array<string, mixed> $service
+     * @return list<array<string, mixed>>
+     */
+    public static function customFields(array $service): array
+    {
+        $raw = $service['Requires.Custom'] ?? $service['CUSTOM'] ?? $service['Requires']['Custom'] ?? [];
+        if (!is_array($raw)) {
+            return [];
+        }
+        $out = [];
+        foreach ($raw as $field) {
+            if (!is_array($field)) {
+                continue;
+            }
+            $name = trim((string) ($field['fieldname'] ?? $field['name'] ?? ''));
+            if ($name === '') {
+                continue;
+            }
+            $required = $field['required'] ?? 0;
+            $out[] = [
+                'fieldname' => $name,
+                'fieldtype' => (string) ($field['fieldtype'] ?? 'text'),
+                'required' => $required === 1 || $required === '1' || $required === 'on' || $required === true,
+            ];
+        }
+        return $out;
     }
 
     public static function parametersXml(array $pares): string
