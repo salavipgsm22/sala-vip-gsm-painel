@@ -82,18 +82,23 @@ final class PricingService
     /** @param array<string, mixed> $service */
     public static function fixedSellBrl(array $service): ?float
     {
-        $text = strtolower(trim((string) ($service['name'] ?? '') . ' ' . (string) ($service['group'] ?? '')));
-        if (!preg_match('/\b(rent|rental|aluguel)\b/u', $text)) {
+        $name = strtolower((string) ($service['name'] ?? ''));
+        $text = strtolower(trim($name . ' ' . (string) ($service['group'] ?? '')));
+        $isUnlockTool = (bool) preg_match('/\bunlock\s*tool\b|\bunlocktool\b/u', $text);
+        if (preg_match('/\b(rent|rental|aluguel)\b/u', $text)) {
+            if ($isUnlockTool) {
+                return 9.00;
+            }
+            if (preg_match('/\btsm\b/u', $text)) {
+                return 11.00;
+            }
+            if (preg_match('/android\s*multi|android\s*multitool|\bamt\b/u', $text)) {
+                return 6.00;
+            }
             return null;
         }
-        if (preg_match('/\bunlock\s*tool\b|\bunlocktool\b/u', $text)) {
-            return 9.00;
-        }
-        if (preg_match('/\btsm\b/u', $text)) {
-            return 11.00;
-        }
-        if (preg_match('/android\s*multi|android\s*multitool|\bamt\b/u', $text)) {
-            return 6.00;
+        if ($isUnlockTool && preg_match('/\b12\s*months?\b|\b1\s*years?\b|\b1year\b|\b12\s*meses\b|\b1\s*ano\b/u', $name)) {
+            return 230.00;
         }
         return null;
     }
