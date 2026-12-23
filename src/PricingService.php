@@ -79,6 +79,69 @@ final class PricingService
         ];
     }
 
+    /** @param array<string, mixed> $service */
+    public static function fixedSellBrl(array $service): ?float
+    {
+        $text = strtolower(trim((string) ($service['name'] ?? '') . ' ' . (string) ($service['group'] ?? '')));
+        if (!preg_match('/\b(rent|rental|aluguel)\b/u', $text)) {
+            return null;
+        }
+        if (preg_match('/\bunlock\s*tool\b|\bunlocktool\b/u', $text)) {
+            return 9.00;
+        }
+        if (preg_match('/\btsm\b/u', $text)) {
+            return 11.00;
+        }
+        if (preg_match('/android\s*multi|android\s*multitool|\bamt\b/u', $text)) {
+            return 6.00;
+        }
+        return null;
+    }
+
+    /**
+     * @param array<string, mixed> $service
+     * @param array<string, mixed> $price
+     * @return array<string, mixed>
+     */
+    public static function applyFixedSell(array $service, array $price): array
+    {
+        $fixed = self::fixedSellBrl($service);
+        if ($fixed === null) {
+            return $price;
+        }
+        $fx = (float) ($price['fx_rate'] ?? 0);
+        $costUsd = (float) ($price['cost_usd'] ?? 0);
+        $price['sell_brl'] = $fixed;
+        if ($fx > 0) {
+            $price['sell_usd'] = round($fixed / $fx, 4);
+        }
+        if ($costUsd > 0 && isset($price['sell_usd'])) {
+            $price['margin_pct'] = round((((float) $price['sell_usd'] / $costUsd) - 1) * 100, 2);
+        }
+        return $price;
+    }
+
+    /**
+     * @param array<string, mixed> $service
+     * @return array<string, mixed>
+     */
+    public static function applyFixedSellToService(array $service): array
+    {
+        $price = self::applyFixedSell($service, [
+            'cost_usd' => (float) ($service['cost_usd'] ?? 0),
+            'sell_usd' => (float) ($service['sell_usd'] ?? $service['price_usd'] ?? 0),
+            'fx_rate' => (float) ($service['fx_rate'] ?? 0),
+            'sell_brl' => (float) ($service['sell_brl'] ?? $service['price_brl'] ?? 0),
+            'margin_pct' => (float) ($service['margin_pct'] ?? 0),
+        ]);
+        $service['sell_brl'] = $price['sell_brl'];
+        $service['price_brl'] = $price['sell_brl'];
+        $service['sell_usd'] = $price['sell_usd'];
+        $service['price_usd'] = $price['sell_usd'];
+        $service['margin_pct'] = $price['margin_pct'];
+        return $service;
+    }
+
     public static function brlToUsd(float $amountBrl, ?float $fxRate = null): float
     {
         $rate = $fxRate ?? (float) self::getUsdBrlRate()['rate'];

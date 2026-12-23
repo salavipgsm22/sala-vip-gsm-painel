@@ -522,7 +522,10 @@ if ($path === '/api/orders/place' && $method === 'POST') {
         } elseif ($imei === '' && (!SupplierClient::usesShru() || !empty($service['input_required']) || !array_key_exists('input_required', $service))) {
             App::json(['ok' => false, 'error' => 'Informe Service ID e IMEI/Serial.'], 400);
         }
-        $price = PricingService::calcServicePricing((float) $service['cost_usd'], (float) ($service['margin_pct'] ?? $margin), (float) $fx['rate']);
+        $price = PricingService::applyFixedSell(
+            $service,
+            PricingService::calcServicePricing((float) $service['cost_usd'], (float) ($service['margin_pct'] ?? $margin), (float) $fx['rate'])
+        );
         $account = SupplierClient::account($supplier);
         if ($account['saldo_numerico'] < $price['cost_usd']) {
             App::json(['ok' => false, 'error' => 'Saldo do fornecedor insuficiente para este serviço.'], 400);

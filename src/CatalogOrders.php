@@ -133,6 +133,7 @@ final class CatalogOrders
             $service['input_label'] = $fulfillment['input_label'];
             $service['action_label'] = $fulfillment['action_label'];
             $service['needs_input'] = $fulfillment['needs_input'];
+            $service = PricingService::applyFixedSellToService($service);
         }
         unset($service);
 
