@@ -9,6 +9,7 @@ use PDO;
 final class Database
 {
     private static ?PDO $pdo = null;
+    private static string $driver = 'sqlite';
 
     public static function pdo(): PDO
     {
@@ -17,29 +18,63 @@ final class Database
         }
 
         $config = require dirname(__DIR__) . '/config/database.php';
-        $path = (string) $config['sqlite_path'];
-        $dir = dirname($path);
-        if (!is_dir($dir)) {
-            mkdir($dir, 0775, true);
+        $databaseUrl = trim((string) ($config['database_url'] ?? ''));
+        if ($databaseUrl !== '') {
+            self::$pdo = self::connectPostgres($databaseUrl);
+            self::$driver = 'pgsql';
+        } else {
+            $path = (string) $config['sqlite_path'];
+            $dir = dirname($path);
+            if (!is_dir($dir)) {
+                mkdir($dir, 0775, true);
+            }
+            $pdo = new PDO('sqlite:' . $path, null, null, [
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            ]);
+            $pdo->exec('PRAGMA foreign_keys = ON');
+            self::$pdo = $pdo;
+            self::$driver = 'sqlite';
         }
 
-        $pdo = new PDO('sqlite:' . $path, null, null, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        ]);
-        $pdo->exec('PRAGMA foreign_keys = ON');
-        self::$pdo = $pdo;
-        self::migrate($pdo);
-        return $pdo;
+        self::migrate(self::$pdo);
+        return self::$pdo;
+    }
+
+    public static function driver(): string
+    {
+        self::pdo();
+        return self::$driver;
+    }
+
+    public static function isPostgres(): bool
+    {
+        return self::driver() === 'pgsql';
+    }
+
+    public static function lastInsertId(string $table = ''): int
+    {
+        $pdo = self::pdo();
+        if (self::$driver === 'pgsql' && $table !== '') {
+            return (int) $pdo->lastInsertId($table . '_id_seq');
+        }
+        return (int) $pdo->lastInsertId();
+    }
+
+    public static function insertIgnoreSql(string $sqliteSql, string $pgsqlSql): string
+    {
+        return self::isPostgres() ? $pgsqlSql : $sqliteSql;
     }
 
     public static function migrate(?PDO $pdo = null): void
     {
         $pdo ??= self::pdo();
+        $id = self::$driver === 'pgsql' ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT';
+        $real = self::$driver === 'pgsql' ? 'DOUBLE PRECISION' : 'REAL';
 
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS users (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id ' . $id . ',
                 name TEXT NOT NULL,
                 email TEXT NOT NULL UNIQUE,
                 password_hash TEXT NOT NULL,
@@ -51,18 +86,18 @@ final class Database
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS wallet_balances (
                 user_key TEXT PRIMARY KEY,
-                balance_brl REAL NOT NULL DEFAULT 0.0,
+                balance_brl ' . $real . ' NOT NULL DEFAULT 0.0,
                 updated_at TEXT DEFAULT CURRENT_TIMESTAMP
             )'
         );
 
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS wallet_topups (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id ' . $id . ',
                 user_key TEXT NOT NULL,
                 method TEXT NOT NULL,
-                amount_brl REAL NOT NULL,
-                amount_usd REAL DEFAULT 0.0,
+                amount_brl ' . $real . ' NOT NULL,
+                amount_usd ' . $real . ' DEFAULT 0.0,
                 txid TEXT DEFAULT \'\',
                 status TEXT NOT NULL DEFAULT \'pendente\',
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP,
@@ -72,12 +107,12 @@ final class Database
 
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS suppliers (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id ' . $id . ',
                 name TEXT NOT NULL,
                 base_url TEXT NOT NULL,
                 username TEXT NOT NULL,
                 api_key TEXT NOT NULL,
-                margin_pct REAL NOT NULL DEFAULT 30.0,
+                margin_pct ' . $real . ' NOT NULL DEFAULT 30.0,
                 active INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
             )'
@@ -85,17 +120,17 @@ final class Database
 
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS orders (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id ' . $id . ',
                 user_key TEXT NOT NULL,
                 service_id TEXT NOT NULL,
                 service_name TEXT NOT NULL,
                 imei TEXT NOT NULL,
                 reference_id TEXT DEFAULT \'\',
                 supplier_id INTEGER,
-                cost_usd REAL NOT NULL DEFAULT 0,
-                sell_usd REAL NOT NULL DEFAULT 0,
-                fx_rate REAL NOT NULL DEFAULT 0,
-                sell_brl REAL NOT NULL DEFAULT 0,
+                cost_usd ' . $real . ' NOT NULL DEFAULT 0,
+                sell_usd ' . $real . ' NOT NULL DEFAULT 0,
+                fx_rate ' . $real . ' NOT NULL DEFAULT 0,
+                sell_brl ' . $real . ' NOT NULL DEFAULT 0,
                 result_text TEXT NOT NULL DEFAULT \'\',
                 status TEXT NOT NULL DEFAULT \'PENDING\',
                 created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -103,12 +138,12 @@ final class Database
         );
 
         self::ensureColumn($pdo, 'orders', 'supplier_id', 'INTEGER');
-        self::ensureColumn($pdo, 'orders', 'cost_usd', 'REAL NOT NULL DEFAULT 0');
-        self::ensureColumn($pdo, 'orders', 'sell_usd', 'REAL NOT NULL DEFAULT 0');
-        self::ensureColumn($pdo, 'orders', 'fx_rate', 'REAL NOT NULL DEFAULT 0');
-        self::ensureColumn($pdo, 'orders', 'sell_brl', 'REAL NOT NULL DEFAULT 0');
+        self::ensureColumn($pdo, 'orders', 'cost_usd', $real . ' NOT NULL DEFAULT 0');
+        self::ensureColumn($pdo, 'orders', 'sell_usd', $real . ' NOT NULL DEFAULT 0');
+        self::ensureColumn($pdo, 'orders', 'fx_rate', $real . ' NOT NULL DEFAULT 0');
+        self::ensureColumn($pdo, 'orders', 'sell_brl', $real . ' NOT NULL DEFAULT 0');
         self::ensureColumn($pdo, 'orders', 'result_text', 'TEXT NOT NULL DEFAULT \'\'');
-        self::ensureColumn($pdo, 'wallet_topups', 'amount_usd', 'REAL DEFAULT 0.0');
+        self::ensureColumn($pdo, 'wallet_topups', 'amount_usd', $real . ' DEFAULT 0.0');
         self::ensureColumn($pdo, 'wallet_topups', 'txid', 'TEXT DEFAULT \'\'');
         self::ensureColumn($pdo, 'wallet_topups', 'reviewed_at', 'TEXT DEFAULT \'\'');
         self::ensureColumn($pdo, 'users', 'verified', 'INTEGER NOT NULL DEFAULT 1');
@@ -123,6 +158,17 @@ final class Database
                 hits INTEGER NOT NULL DEFAULT 0,
                 window_start TEXT NOT NULL,
                 PRIMARY KEY (ip, action)
+            )'
+        );
+
+        $pdo->exec(
+            'CREATE TABLE IF NOT EXISTS webauthn_credentials (
+                id ' . $id . ',
+                user_id INTEGER NOT NULL,
+                credential_id TEXT NOT NULL UNIQUE,
+                public_key TEXT NOT NULL,
+                sign_count INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
             )'
         );
 
@@ -234,13 +280,44 @@ final class Database
         return null;
     }
 
+    private static function connectPostgres(string $databaseUrl): PDO
+    {
+        $parts = parse_url($databaseUrl);
+        if (!is_array($parts) || empty($parts['host']) || empty($parts['path'])) {
+            throw new \RuntimeException('DATABASE_URL inválida.');
+        }
+        $host = (string) $parts['host'];
+        $port = (int) ($parts['port'] ?? 5432);
+        $name = ltrim((string) $parts['path'], '/');
+        $user = rawurldecode((string) ($parts['user'] ?? ''));
+        $pass = rawurldecode((string) ($parts['pass'] ?? ''));
+        $dsn = 'pgsql:host=' . $host . ';port=' . $port . ';dbname=' . $name;
+        if (str_contains($host, 'render.com') || str_contains($host, 'oregon-postgres')) {
+            $dsn .= ';sslmode=require';
+        }
+        return new PDO($dsn, $user, $pass, [
+            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+        ]);
+    }
+
     private static function ensureColumn(PDO $pdo, string $table, string $column, string $definition): void
     {
-        $stmt = $pdo->query('PRAGMA table_info(' . $table . ')');
-        $columns = $stmt ? $stmt->fetchAll() : [];
-        foreach ($columns as $info) {
-            if (($info['name'] ?? '') === $column) {
+        if (self::$driver === 'pgsql') {
+            $stmt = $pdo->prepare(
+                'SELECT 1 FROM information_schema.columns WHERE table_name = ? AND column_name = ?'
+            );
+            $stmt->execute([$table, $column]);
+            if ($stmt->fetchColumn()) {
                 return;
+            }
+        } else {
+            $stmt = $pdo->query('PRAGMA table_info(' . $table . ')');
+            $columns = $stmt ? $stmt->fetchAll() : [];
+            foreach ($columns as $info) {
+                if (($info['name'] ?? '') === $column) {
+                    return;
+                }
             }
         }
         try {
@@ -249,5 +326,4 @@ final class Database
             // Banco antigo: ignora se a coluna já existir ou o ALTER não for suportado.
         }
     }
-
 }

@@ -4,9 +4,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         git \
         unzip \
         libsqlite3-dev \
+        libpq-dev \
         libcurl4-openssl-dev \
         libonig-dev \
-    && docker-php-ext-install pdo_sqlite curl mbstring \
+    && docker-php-ext-install pdo_sqlite pdo_pgsql curl mbstring \
     && a2enmod rewrite headers \
     && rm -rf /var/lib/apt/lists/*
 

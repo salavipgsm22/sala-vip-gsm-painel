@@ -96,7 +96,12 @@ final class App
             'fx_rate' => $fx['rate'],
             'fx_source' => $fx['source'],
             'google_ready' => AccountGate::googleConfigured(),
+            'passkey_ready' => true,
         ];
+        $user = self::user();
+        if ($user && (int) ($user['id'] ?? 0) > 0) {
+            $config['passkey_registered'] = Passkey::hasCredential((int) $user['id']);
+        }
         if ((self::user()['role'] ?? '') === 'admin') {
             $config['margin_pct'] = PricingService::marginPct();
         }

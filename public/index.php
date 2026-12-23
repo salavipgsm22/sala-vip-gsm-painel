@@ -35,6 +35,16 @@ if (is_file($autoload)) {
         }
     });
 }
+spl_autoload_register(static function (string $class) use ($root): void {
+    $webauthn = 'lbuchs\\WebAuthn\\';
+    if (!str_starts_with($class, $webauthn)) {
+        return;
+    }
+    $file = $root . '/lib/WebAuthn/' . str_replace('\\', '/', substr($class, strlen($webauthn))) . '.php';
+    if (is_file($file)) {
+        require $file;
+    }
+});
 
 use SalaVipGsm\AccountGate;
 use SalaVipGsm\App;
@@ -44,6 +54,7 @@ use SalaVipGsm\DhruClient;
 use SalaVipGsm\Env;
 use SalaVipGsm\PricingService;
 use SalaVipGsm\SupplierClient;
+use SalaVipGsm\Passkey;
 use SalaVipGsm\WalletService;
 
 App::boot($root);
@@ -204,7 +215,7 @@ if ($path === '/auth/google/callback' && $method === 'GET') {
             'INSERT INTO users (name, email, password_hash, role, verified, verify_token, verify_expires, google_sub) VALUES (?, ?, ?, \'client\', 1, \'\', \'\', ?)'
         );
         $stmt->execute([$profile['name'], $profile['email'], password_hash(bin2hex(random_bytes(16)), PASSWORD_DEFAULT), $profile['sub']]);
-        $userId = (int) Database::pdo()->lastInsertId();
+        $userId = Database::lastInsertId('users');
         $name = $profile['name'];
         $role = 'client';
     }
@@ -255,6 +266,56 @@ if ($path === '/api/auth/logout' && $method === 'POST') {
     $_SESSION = [];
     session_destroy();
     App::json(['ok' => true]);
+}
+
+if ($path === '/api/webauthn/register/options' && $method === 'POST') {
+    $user = App::requireUser();
+    if (($user['role'] ?? '') === 'admin' || (int) ($user['id'] ?? 0) <= 0) {
+        App::json(['ok' => false, 'error' => 'A biometria fica disponível para a conta do cliente.'], 400);
+    }
+    try {
+        $options = Passkey::createOptions($user);
+        App::json(['ok' => true, 'publicKey' => $options['publicKey'] ?? $options]);
+    } catch (Throwable $e) {
+        App::json(['ok' => false, 'error' => $e->getMessage() ?: 'Não foi possível iniciar a biometria.'], 400);
+    }
+}
+
+if ($path === '/api/webauthn/register/verify' && $method === 'POST') {
+    $user = App::requireUser();
+    try {
+        Passkey::storeCredential($user, App::body());
+        App::json(['ok' => true, 'message' => 'Biometria ou senha do aparelho ativada.']);
+    } catch (Throwable $e) {
+        App::json(['ok' => false, 'error' => $e->getMessage() ?: 'Não foi possível ativar a biometria.'], 400);
+    }
+}
+
+if ($path === '/api/webauthn/login/options' && $method === 'POST') {
+    try {
+        $email = WalletService::normalize((string) (App::body()['email'] ?? ''));
+        $options = Passkey::loginOptions($email);
+        App::json(['ok' => true, 'publicKey' => $options['publicKey'] ?? $options]);
+    } catch (Throwable $e) {
+        App::json(['ok' => false, 'error' => $e->getMessage() ?: 'Não foi possível iniciar o login biométrico.'], 400);
+    }
+}
+
+if ($path === '/api/webauthn/login/verify' && $method === 'POST') {
+    try {
+        $user = Passkey::login(App::body());
+        session_regenerate_id(true);
+        $_SESSION['user'] = [
+            'id' => (int) $user['id'],
+            'name' => (string) $user['name'],
+            'email' => (string) $user['email'],
+            'role' => (string) $user['role'],
+        ];
+        WalletService::ensure((string) $user['email']);
+        App::json(['ok' => true, 'user' => $_SESSION['user']]);
+    } catch (Throwable $e) {
+        App::json(['ok' => false, 'error' => $e->getMessage() ?: 'Não foi possível entrar com a biometria.'], 401);
+    }
 }
 
 if ($path === '/api/manual-tools' && $method === 'GET') {
@@ -829,6 +890,8 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
         <button type="button" id="authSubmit" onclick="submitAuth()">Entrar</button>
         <button class="sec" type="button" onclick="toggleAuth()">Criar conta</button>
         <button class="sec" type="button" id="googleCreate" onclick="startGoogleLogin()">Entrar com Google</button>
+        <button class="sec" type="button" id="passkeyLogin" onclick="loginPasskey()">Entrar com biometria</button>
+        <p class="muted" id="passkeyHint">Depois do cadastro, entre com a senha e toque em Ativar biometria. No próximo acesso, use a digital, o rosto ou a senha do aparelho.</p>
         <a class="saldo-btn" href="#topupBox">Adicionar saldo</a>
         <p class="warn" id="loginError" hidden></p>
         <p class="muted" id="activationBox" hidden></p>`;
@@ -843,6 +906,10 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       const label = document.querySelector("#authBar .login-label");
       if (name) name.hidden = authMode === "login";
       if (google) google.hidden = false;
+      const passkey = document.getElementById("passkeyLogin");
+      const passkeyHint = document.getElementById("passkeyHint");
+      if (passkey) passkey.hidden = authMode !== "login";
+      if (passkeyHint) passkeyHint.hidden = authMode !== "login";
       if (submit) submit.textContent = authMode === "login" ? "Entrar" : "Cadastrar";
       if (label) label.textContent = authMode === "login" ? "Entrar na conta" : "Criar conta";
       const pass = document.getElementById("authPass");
@@ -850,6 +917,76 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
     }
     function startGoogleLogin() {
       window.location.href = "/auth/google";
+    }
+    function bufferToBase64(buffer) {
+      const bytes = new Uint8Array(buffer);
+      let text = "";
+      bytes.forEach(b => { text += String.fromCharCode(b); });
+      return btoa(text);
+    }
+    function base64UrlToBuffer(value) {
+      const text = String(value || "").replace(/-/g, "+").replace(/_/g, "/");
+      const pad = "=".repeat((4 - text.length % 4) % 4);
+      const raw = atob(text + pad);
+      const out = new Uint8Array(raw.length);
+      for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+      return out.buffer;
+    }
+    function revivePublicKey(options) {
+      const copy = JSON.parse(JSON.stringify(options || {}));
+      if (copy.challenge) copy.challenge = base64UrlToBuffer(copy.challenge);
+      if (copy.user && copy.user.id) copy.user.id = base64UrlToBuffer(copy.user.id);
+      (copy.excludeCredentials || []).forEach(item => { item.id = base64UrlToBuffer(item.id); });
+      (copy.allowCredentials || []).forEach(item => { item.id = base64UrlToBuffer(item.id); });
+      return copy;
+    }
+    async function registerPasskey() {
+      if (!window.PublicKeyCredential || !navigator.credentials) {
+        alert("Este aparelho não oferece biometria ou senha do aparelho neste navegador.");
+        return;
+      }
+      const start = await api("/api/webauthn/register/options", { method:"POST", headers:{ "Content-Type":"application/json" }, body:"{}" });
+      if (!start.ok) { alert(start.error || "Não foi possível iniciar a biometria."); return; }
+      try {
+        const cred = await navigator.credentials.create({ publicKey: revivePublicKey(start.publicKey) });
+        const done = await api("/api/webauthn/register/verify", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({
+          clientDataJSON: bufferToBase64(cred.response.clientDataJSON),
+          attestationObject: bufferToBase64(cred.response.attestationObject)
+        })});
+        alert(done.ok ? (done.message || "Biometria ativada.") : (done.error || "Não foi possível ativar a biometria."));
+        if (done.ok) loadSession();
+      } catch (err) {
+        alert(err && err.message ? err.message : "A biometria foi cancelada.");
+      }
+    }
+    async function loginPasskey() {
+      const err = document.getElementById("loginError");
+      if (!window.PublicKeyCredential || !navigator.credentials) {
+        if (err) { err.hidden = false; err.textContent = "Este aparelho não oferece biometria ou senha do aparelho neste navegador."; }
+        return;
+      }
+      const email = (document.getElementById("authEmail") || {}).value || "";
+      const start = await api("/api/webauthn/login/options", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({ email }) });
+      if (!start.ok) {
+        if (err) { err.hidden = false; err.textContent = start.error || "Não foi possível iniciar a biometria."; }
+        return;
+      }
+      try {
+        const cred = await navigator.credentials.get({ publicKey: revivePublicKey(start.publicKey) });
+        const done = await api("/api/webauthn/login/verify", { method:"POST", headers:{ "Content-Type":"application/json" }, body: JSON.stringify({
+          id: cred.id,
+          clientDataJSON: bufferToBase64(cred.response.clientDataJSON),
+          authenticatorData: bufferToBase64(cred.response.authenticatorData),
+          signature: bufferToBase64(cred.response.signature)
+        })});
+        if (!done.ok) {
+          if (err) { err.hidden = false; err.textContent = done.error || "Não foi possível entrar com a biometria."; }
+          return;
+        }
+        await loadSession();
+      } catch (e) {
+        if (err) { err.hidden = false; err.textContent = e && e.message ? e.message : "A biometria foi cancelada."; }
+      }
     }
     function showLoginNotice() {
       const err = document.getElementById("loginError");
@@ -932,7 +1069,8 @@ $whatsapp = htmlspecialchars($config['whatsapp'], ENT_QUOTES, 'UTF-8');
       if (currentUser) {
         const badge = currentUser.role === "admin" ? "Admin" : esc(currentUser.name || currentUser.email);
         const adminLink = currentUser.role === "admin" ? `<a href="#adminBox">Fornecedores</a>` : "";
-        bar.innerHTML = `<span class="badge">${badge}</span> <b>R$ ${Number(currentUser.balance_brl || 0).toFixed(2)}</b> <a class="saldo-btn" href="#topupBox">Adicionar saldo</a> ${adminLink} <button class="sec" type="button" onclick="logout()">Sair</button>`;
+        const passkeyBtn = currentUser.role === "admin" ? "" : `<button class="sec" type="button" onclick="registerPasskey()">${appConfig.passkey_registered ? "Biometria ativa" : "Ativar biometria"}</button>`;
+        bar.innerHTML = `<span class="badge">${badge}</span> <b>R$ ${Number(currentUser.balance_brl || 0).toFixed(2)}</b> <a class="saldo-btn" href="#topupBox">Adicionar saldo</a> ${passkeyBtn} ${adminLink} <button class="sec" type="button" onclick="logout()">Sair</button>`;
         document.getElementById("topupUser").value = currentUser.email;
         document.getElementById("adminBox").hidden = currentUser.role !== "admin";
         if (currentUser.role === "admin") { loadTopups(); loadSuppliers(); loadPendingUsers(); }

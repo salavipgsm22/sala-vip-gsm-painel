@@ -10,9 +10,10 @@ final class WalletService
 {
     public static function ensure(string $userKey): void
     {
-        $stmt = Database::pdo()->prepare(
-            'INSERT OR IGNORE INTO wallet_balances (user_key, balance_brl, updated_at) VALUES (?, 0.0, ?)'
-        );
+        $stmt = Database::pdo()->prepare(Database::insertIgnoreSql(
+            'INSERT OR IGNORE INTO wallet_balances (user_key, balance_brl, updated_at) VALUES (?, 0.0, ?)',
+            'INSERT INTO wallet_balances (user_key, balance_brl, updated_at) VALUES (?, 0.0, ?) ON CONFLICT (user_key) DO NOTHING'
+        ));
         $stmt->execute([self::normalize($userKey), gmdate('c')]);
     }
 
@@ -40,7 +41,7 @@ final class WalletService
         );
         $stmt->execute([$userKey, $method, round($amountBrl, 2), $amountUsd, trim($txid), gmdate('c')]);
         return [
-            'id' => (int) Database::pdo()->lastInsertId(),
+            'id' => Database::lastInsertId('wallet_topups'),
             'amount_usd' => $amountUsd,
             'fx_rate' => $fx['rate'],
         ];
