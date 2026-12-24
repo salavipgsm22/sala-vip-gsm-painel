@@ -66,6 +66,14 @@ final class Database
         return self::isPostgres() ? $pgsqlSql : $sqliteSql;
     }
 
+    public static function roundSql(string $expression, int $digits = 2): string
+    {
+        if (self::isPostgres()) {
+            return 'ROUND((' . $expression . ')::numeric, ' . $digits . ')';
+        }
+        return 'ROUND(' . $expression . ', ' . $digits . ')';
+    }
+
     public static function migrate(?PDO $pdo = null): void
     {
         $pdo ??= self::pdo();

@@ -70,7 +70,7 @@ final class WalletService
             }
             self::ensure((string) $topup['user_key']);
             $pdo->prepare(
-                'UPDATE wallet_balances SET balance_brl = ROUND(balance_brl + ?, 2), updated_at = ? WHERE user_key = ?'
+                'UPDATE wallet_balances SET balance_brl = ' . Database::roundSql('balance_brl + ?') . ', updated_at = ? WHERE user_key = ?'
             )->execute([(float) $topup['amount_brl'], gmdate('c'), $topup['user_key']]);
             $pdo->prepare(
                 "UPDATE wallet_topups SET status = 'aprovado', reviewed_at = ? WHERE id = ?"
@@ -110,7 +110,7 @@ final class WalletService
         $pdo = Database::pdo();
         self::ensure($userKey);
         $stmt = $pdo->prepare(
-            'UPDATE wallet_balances SET balance_brl = ROUND(balance_brl - ?, 2), updated_at = ?
+            'UPDATE wallet_balances SET balance_brl = ' . Database::roundSql('balance_brl - ?') . ', updated_at = ?
              WHERE user_key = ? AND balance_brl >= ?'
         );
         $stmt->execute([round($amountBrl, 2), gmdate('c'), self::normalize($userKey), round($amountBrl, 2)]);
