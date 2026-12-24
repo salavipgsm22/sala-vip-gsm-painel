@@ -36,7 +36,13 @@ final class DhruClient
 
     public static function redact(string $message): string
     {
-        $secrets = [Env::get('DHRU_API_KEY'), Env::get('ADMIN_PASS')];
+        $secrets = [
+            Env::get('DHRU_API_KEY'),
+            Env::get('SHRU_SECRET'),
+            Env::get('SHRU_KEY_ID'),
+            Env::get('ADMIN_PASS'),
+            Env::get('DATABASE_URL'),
+        ];
         foreach ($secrets as $secret) {
             if ($secret !== '') {
                 $message = str_replace($secret, '[oculto]', $message);
@@ -52,11 +58,20 @@ final class DhruClient
             throw new \RuntimeException('Nenhum fornecedor ativo cadastrado.');
         }
 
+        $apiKey = Env::get('DHRU_API_KEY');
+        if ($apiKey === '') {
+            throw new \RuntimeException('Chave da API do fornecedor não configurada.');
+        }
+        $username = Env::get('DHRU_USERNAME', (string) ($supplier['username'] ?? ''));
+        if ($username === '') {
+            throw new \RuntimeException('Usuário da API do fornecedor não configurado.');
+        }
+
         $base = rtrim((string) $supplier['base_url'], '/');
         $endpoint = str_ends_with($base, '/api/index.php') ? $base : $base . '/api/index.php';
         $payload = array_merge([
-            'username' => (string) $supplier['username'],
-            'apiaccesskey' => (string) $supplier['api_key'],
+            'username' => $username,
+            'apiaccesskey' => $apiKey,
             'action' => $action,
             'requestformat' => 'JSON',
         ], $extra);

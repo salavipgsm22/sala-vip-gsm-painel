@@ -172,7 +172,14 @@ final class Database
             )'
         );
 
+        self::purgeStoredApiKeys($pdo);
         self::syncDefaultSupplier($pdo);
+    }
+
+    public static function purgeStoredApiKeys(?PDO $pdo = null): void
+    {
+        $pdo ??= self::pdo();
+        $pdo->exec("UPDATE suppliers SET api_key = ''");
     }
 
     public static function syncDefaultSupplier(?PDO $pdo = null): ?array
@@ -189,6 +196,7 @@ final class Database
         $apiKey = $shru ? Env::get('SHRU_SECRET') : Env::get('DHRU_API_KEY');
         $supplierName = 'Ra1n Unlocker';
         if ($baseUrl === '' || $username === '' || $apiKey === '') {
+            self::purgeStoredApiKeys($pdo);
             return self::activeSupplier($pdo);
         }
 
@@ -206,14 +214,15 @@ final class Database
             $stmt = $pdo->prepare(
                 'UPDATE suppliers SET name = ?, base_url = ?, username = ?, api_key = ?, margin_pct = ?, active = 1 WHERE id = ?'
             );
-            $stmt->execute([$supplierName, $baseUrl, $username, $apiKey, $keepMargin, $existing['id']]);
+            $stmt->execute([$supplierName, $baseUrl, $username, '', $keepMargin, $existing['id']]);
         } else {
             $stmt = $pdo->prepare(
                 'INSERT INTO suppliers (name, base_url, username, api_key, margin_pct, active, created_at)
                  VALUES (?, ?, ?, ?, ?, 1, ?)'
             );
-            $stmt->execute([$supplierName, $baseUrl, $username, $apiKey, $margin, gmdate('c')]);
+            $stmt->execute([$supplierName, $baseUrl, $username, '', $margin, gmdate('c')]);
         }
+        self::purgeStoredApiKeys($pdo);
 
         $current = self::activeSupplier($pdo);
         if ($current) {
@@ -256,7 +265,14 @@ final class Database
     {
         $stmt = $pdo->query('SELECT * FROM suppliers ORDER BY id ASC');
         $rows = $stmt ? $stmt->fetchAll() : [];
-        return is_array($rows) ? $rows : [];
+        if (!is_array($rows)) {
+            return [];
+        }
+        foreach ($rows as &$row) {
+            unset($row['api_key']);
+        }
+        unset($row);
+        return $rows;
     }
 
     /** @param array<string, mixed> $row */

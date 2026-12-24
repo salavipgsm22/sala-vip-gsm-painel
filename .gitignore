@@ -8,3 +8,8 @@ vendor/
 *.db
 /storage/fx_cache.json
 /storage/*.log
+*.sql
+*.dump
+*.bak
+/backup/
+/backups/
